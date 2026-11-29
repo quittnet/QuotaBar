@@ -90,6 +90,8 @@ enum MenuChecks {
         case checkingDetailsClick(NSRect)
         case checkingSettingsOpened(NSPanel)
         case checkingSettingsPreference(NSPanel, PercentageMode)
+        case checkingMenuBarTab(NSPanel)
+        case checkingSettingsTab(NSPanel)
         case checkingHelpOpened(NSPanel)
         case checkingHelpBack(NSPanel)
         case checkingHelpEscape(NSPanel)
@@ -549,7 +551,9 @@ enum MenuChecks {
                     return
                 }
                 switch step {
-                case .checkingAnchorAfterLayout, .waitingForStress, .checkingSettingsPreference, .checkingHelpOpened,
+                case .checkingAnchorAfterLayout, .waitingForStress, .checkingSettingsPreference, .checkingMenuBarTab,
+                    .checkingSettingsTab,
+                    .checkingHelpOpened,
                     .checkingHelpBack,
                     .checkingHelpEscape, .checkingHelpEscapeReturn, .checkingSettingsBack, .checkingSettingsEscape,
                     .checkingSettingsEscapeReturn, .checkingSettingsDismissal, .checkingUsagePanel:
@@ -706,6 +710,33 @@ enum MenuChecks {
                     precondition(dropdown === originalPanel && host.rootView.page == .settings)
                     precondition(controller.percentageMode != originalMode)
                     precondition(AppDelegate(defaults: preferences).percentageMode == controller.percentageMode)
+                    precondition(host.rootView.settingsTab == .dropdown, "Settings should open on its first tab.")
+                    // A keyboard user who picks a tab should stay on the tabs.
+                    precondition(dropdown.makeFirstResponder(settingsTabs(in: descendants(of: content))))
+                    precondition(dropdown.settingsTabsHaveFocus)
+                    clickSettingsTab(.menuBar, in: descendants(of: content), panel: dropdown, app: app)
+                    step = .checkingMenuBarTab(originalPanel)
+                    return
+                case .checkingMenuBarTab(let originalPanel):
+                    precondition(dropdown === originalPanel && host.rootView.page == .settings)
+                    precondition(host.rootView.settingsTab == .menuBar, "The Menu Bar tab should be selected.")
+                    precondition(dropdown.settingsTabsHaveFocus, "Switching tabs should keep focus on the tabs.")
+                    checkSettingsPresentation(host, in: dropdown)
+                    precondition(
+                        !descendants(of: content).contains { $0 is NSScrollView },
+                        "Each Settings tab should fit without scrolling.")
+                    clickSettingsTab(.more, in: descendants(of: content), panel: dropdown, app: app)
+                    step = .checkingSettingsTab(originalPanel)
+                    return
+                case .checkingSettingsTab(let originalPanel):
+                    precondition(dropdown === originalPanel && host.rootView.page == .settings)
+                    precondition(host.rootView.settingsTab == .more, "The More tab should be selected.")
+                    precondition(dropdown.settingsTabsHaveFocus, "Switching tabs should keep focus on the tabs.")
+                    checkSettingsPresentation(host, in: dropdown)
+                    precondition(
+                        !descendants(of: content).contains { $0 is NSScrollView },
+                        "Each Settings tab should fit without scrolling.")
+                    // Help sits in the footer of every tab, so this also checks the panel refit to the new tab.
                     clickHelp(in: dropdown, app: app)
                     step = .checkingHelpOpened(originalPanel)
                     return
@@ -727,6 +758,7 @@ enum MenuChecks {
                     return
                 case .checkingHelpBack(let originalPanel):
                     precondition(dropdown === originalPanel && host.rootView.page == .settings)
+                    precondition(host.rootView.settingsTab == .more, "Returning from Help should keep the tab.")
                     checkSettingsPresentation(host, in: dropdown)
                     clickHelp(in: dropdown, app: app)
                     step = .checkingHelpEscape(originalPanel)
@@ -767,6 +799,8 @@ enum MenuChecks {
                     button.performClick(nil)
                     precondition(controller.dropdown === originalPanel && dropdown.isVisible)
                     checkRestoredUsage(host, in: dropdown)
+                    precondition(
+                        host.rootView.settingsTab == .dropdown, "Reopening should return Settings to Dropdown.")
                     host.rootView.selectPercentageMode(.remaining)
                     print(
                         "Settings saved a preference. Back, Escape, and reopening restored limits and Details in the same panel."
@@ -1426,6 +1460,25 @@ enum MenuChecks {
         guard let hit = body.hitTest(point), hit === settings || hit.isDescendant(of: settings) else {
             preconditionFailure("The visible Settings host must receive hits at its picker.")
         }
+    }
+
+    @MainActor private static func settingsTabs(in views: [NSView]) -> NSSegmentedControl {
+        let count = Dashboard.SettingsTab.allCases.count
+        guard let control = views.compactMap({ $0 as? NSSegmentedControl }).first(where: { $0.segmentCount == count })
+        else { preconditionFailure("Could not find the Settings tabs.") }
+        return control
+    }
+
+    @MainActor private static func clickSettingsTab(
+        _ tab: Dashboard.SettingsTab, in views: [NSView], panel: NSPanel, app: NSApplication
+    ) {
+        let count = Dashboard.SettingsTab.allCases.count
+        let control = settingsTabs(in: views)
+        guard let index = Dashboard.SettingsTab.allCases.firstIndex(of: tab)
+        else { preconditionFailure("Unknown Settings tab.") }
+        let bounds = control.bounds
+        let x = bounds.minX + bounds.width * (CGFloat(index) + 0.5) / CGFloat(count)
+        postClick(at: control.convert(NSPoint(x: x, y: bounds.midY), to: nil), in: panel, app: app)
     }
 
     @MainActor private static func clickPercentageMode(

@@ -12,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var percentageMode: PercentageMode
     private(set) var menuBarLimits: [UsageProvider: MenuBarLimits]
     private var page = Dashboard.Page.usage
+    /// The Settings tab in view. Settings opens on Dropdown each time the panel opens.
+    private var settingsTab = Dashboard.SettingsTab.dropdown
     private var settingsVisit: UInt64 = 0
     private(set) var detailsExpanded: Bool
     private var showTokenSpend: Bool
@@ -186,6 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UpdateController.shared.start()
         dropdown.onDismiss = { [weak self] in
             self?.page = .usage
+            self?.settingsTab = .dropdown
             self?.resets.cancel()
             self?.updateLoadingAnimation()
             self?.scheduleTimers()
@@ -294,6 +297,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             compactLimits: compactMenuBarLimits, setCompactLimits: { owner()?.setCompactMenuBarLimits($0) },
             smallText: smallMenuBarText, setSmallText: { owner()?.setSmallMenuBarText($0) },
             paceForecast: showsPaceForecast, setPaceForecast: { owner()?.setShowsPaceForecast($0) },
+            settingsTab: settingsTab, selectSettingsTab: { owner()?.selectSettingsTab($0) },
             page: page, selectPage: { owner()?.selectPage($0) },
             detailsExpanded: detailsExpanded, setDetailsExpanded: { owner()?.setDetailsExpanded($0) },
             showSpend: showTokenSpend, setShowSpend: { owner()?.setShowSpend($0) },
@@ -488,6 +492,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if next == .settings { settingsVisit &+= 1 }
         if next == .usage, dropdown?.isVisible == true { refreshVisibleTokensIfDue() }
         updateViews()
+    }
+
+    private func selectSettingsTab(_ tab: Dashboard.SettingsTab) {
+        guard settingsTab != tab else { return }
+        settingsTab = tab
+        let keepsFocus = dropdown?.settingsTabsHaveFocus == true
+        updateViews()
+        guard keepsFocus else { return }
+        dropdown?.refocusSettingsTabs()
+        // SwiftUI can finish replacing the page after this turn of the run loop.
+        Task { @MainActor [weak self] in self?.dropdown?.refocusSettingsTabs() }
     }
 
     private func setDetailsExpanded(_ expanded: Bool) {

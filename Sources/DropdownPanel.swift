@@ -85,6 +85,34 @@ final class DropdownPanel: NSPanel {
         dashboard.rootView = page
     }
 
+    /// Whether keyboard focus is on the Settings tabs.
+    var settingsTabsHaveFocus: Bool {
+        guard let control = firstResponder as? NSSegmentedControl else { return false }
+        return Self.isSettingsTabs(control)
+    }
+
+    /// A tab change rebuilds the Settings page, which can drop keyboard focus. Put it back on the tabs.
+    func refocusSettingsTabs() {
+        guard let view = settingsDashboard?.view, !view.isHidden else { return }
+        view.layoutSubtreeIfNeeded()
+        guard !settingsTabsHaveFocus, let control = Self.settingsTabs(in: view) else { return }
+        makeFirstResponder(control)
+    }
+
+    private static func isSettingsTabs(_ control: NSSegmentedControl) -> Bool {
+        let tabs = Dashboard.SettingsTab.allCases
+        return control.segmentCount == tabs.count
+            && tabs.indices.allSatisfy { control.label(forSegment: $0) == tabs[$0].title }
+    }
+
+    private static func settingsTabs(in view: NSView) -> NSSegmentedControl? {
+        for subview in view.subviews where !subview.isHidden {
+            if let control = subview as? NSSegmentedControl, isSettingsTabs(control) { return control }
+            if let control = settingsTabs(in: subview) { return control }
+        }
+        return nil
+    }
+
     private func hideSettings() {
         guard let renderer = settingsDashboard, !renderer.view.isHidden else { return }
         if let responder = firstResponder as? NSView, responder.isDescendant(of: renderer.view) {

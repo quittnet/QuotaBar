@@ -28,6 +28,19 @@ struct Dashboard: View {
         }
     }
 
+    /// Settings is split into short tabs so each one fits without crowding.
+    enum SettingsTab: CaseIterable {
+        case dropdown, menuBar, more
+
+        var title: String {
+            switch self {
+            case .dropdown: return "Dropdown"
+            case .menuBar: return "Menu Bar"
+            case .more: return "More"
+            }
+        }
+    }
+
     struct Summary {
         let display: QuotaDisplay
         let failure: String?
@@ -83,6 +96,9 @@ struct Dashboard: View {
     var setSmallText: (@MainActor @Sendable (Bool) -> Void)? = nil
     var paceForecast = true
     var setPaceForecast: (@MainActor @Sendable (Bool) -> Void)? = nil
+    var settingsTab = SettingsTab.dropdown
+    /// Without this, Settings shows every section on one page.
+    var selectSettingsTab: (@MainActor @Sendable (SettingsTab) -> Void)? = nil
     let page: Page
     let selectPage: @MainActor @Sendable (Page) -> Void
     let detailsExpanded: Bool
@@ -454,13 +470,28 @@ struct Dashboard: View {
     }
 
     private func settingsPage(compact: Bool) -> some View {
-        VStack(spacing: 0) {
+        let tabs = selectSettingsTab == nil ? SettingsTab.allCases : [settingsTab]
+        return VStack(spacing: 0) {
             navigationHeader(backTo: .usage)
             Divider()
             VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-                displaySettings(compact: compact)
-                Divider()
-                settingsToolsAndUpdates
+                if let selectSettingsTab {
+                    Picker("Settings section", selection: Binding(get: { settingsTab }, set: selectSettingsTab)) {
+                        ForEach(SettingsTab.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("settings-tabs")
+                }
+                ForEach(tabs, id: \.self) { tab in
+                    if tab != tabs.first { Divider() }
+                    switch tab {
+                    case .dropdown: dropdownSettings(compact: compact)
+                    case .menuBar: menuBarSettings(compact: compact)
+                    case .more: settingsToolsAndUpdates
+                    }
+                }
                 Divider()
                 HStack {
                     Button("Help") { selectPage(.help) }
@@ -479,9 +510,7 @@ struct Dashboard: View {
 
     @ViewBuilder
     private var settingsToolsAndUpdates: some View {
-        toolSettings
         if updater.supported {
-            Divider()
             VStack(alignment: .leading, spacing: 7) {
                 settingsHeading("Updates", systemImage: "arrow.down.circle")
                 Toggle(
@@ -495,7 +524,9 @@ struct Dashboard: View {
                 Button("Check for Updates…", action: checkForUpdates)
                     .disabled(!updater.canCheckForUpdates)
             }
+            Divider()
         }
+        toolSettings
     }
 
     private func settingsHeading(_ title: String, systemImage: String) -> some View {
@@ -531,16 +562,46 @@ struct Dashboard: View {
         }
     }
 
-    private func displaySettings(compact: Bool) -> some View {
+    private func dropdownSettings(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: compact ? 4 : 7) {
-            settingsHeading("Display", systemImage: "slider.horizontal.3")
+            if selectSettingsTab == nil { settingsHeading("Display", systemImage: "slider.horizontal.3") }
             settingsMenuRow("Providers") {
                 Picker("Providers", selection: Binding(get: { providerSelection }, set: selectProviderSelection)) {
                     ForEach(ProviderSelection.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .disabled(resetPhase == .submitting)
             }
+            settingsChoice("Show Percentage As", compact: compact) {
+                Picker(
+                    "Show Percentage As", selection: Binding(get: { display.percentageMode }, set: selectPercentageMode)
+                ) {
+                    ForEach(PercentageMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("settings-percentage-mode")
+            }
+            if let setPaceForecast {
+                Toggle(isOn: Binding(get: { paceForecast }, set: setPaceForecast)) {
+                    Text("Pace Forecast").frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .toggleStyle(.switch)
+                .help("Estimate when each limit runs out if you keep using it at your average pace so far.")
+                .accessibilityIdentifier("settings-pace-forecast")
+            }
+            settingsChoice("Daily usage", compact: compact) {
+                Picker("Daily usage", selection: Binding(get: { dailyUsageMode }, set: setDailyUsageMode)) {
+                    ForEach(DailyUsageMode.allCases, id: \.self) { mode in
+                        Text(mode.rawValue.capitalized).tag(mode)
+                    }
+                }
+                .accessibilityIdentifier("settings-daily-usage")
+            }
+            .help("Choose what appears under each provider’s quota bars.")
+        }
+        .pickerStyle(.menu)
+    }
 
+    private func menuBarSettings(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 4 : 7) {
             if providerSelection == .both {
                 settingsMenuRow("Menu Bar Shows") {
                     Picker(
@@ -589,31 +650,6 @@ struct Dashboard: View {
                 .help("Draw the menu bar readings in a smaller font.")
                 .accessibilityIdentifier("settings-small-menu-bar-text")
             }
-            if let setPaceForecast {
-                Toggle(isOn: Binding(get: { paceForecast }, set: setPaceForecast)) {
-                    Text("Pace Forecast").frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .toggleStyle(.switch)
-                .help("Estimate when each limit runs out if you keep using it at your average pace so far.")
-                .accessibilityIdentifier("settings-pace-forecast")
-            }
-            settingsChoice("Show Percentage As", compact: compact) {
-                Picker(
-                    "Show Percentage As", selection: Binding(get: { display.percentageMode }, set: selectPercentageMode)
-                ) {
-                    ForEach(PercentageMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .accessibilityIdentifier("settings-percentage-mode")
-            }
-            settingsChoice("Daily usage", compact: compact) {
-                Picker("Daily usage", selection: Binding(get: { dailyUsageMode }, set: setDailyUsageMode)) {
-                    ForEach(DailyUsageMode.allCases, id: \.self) { mode in
-                        Text(mode.rawValue.capitalized).tag(mode)
-                    }
-                }
-                .accessibilityIdentifier("settings-daily-usage")
-            }
-            .help("Choose what appears under each provider’s quota bars.")
         }
         .pickerStyle(.menu)
     }
@@ -844,32 +880,75 @@ struct Dashboard: View {
                 }
             }
             if !expired {
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.quaternary)
-                        Capsule().fill(Color(nsColor: display.provider.accentColor))
-                            .frame(width: geometry.size.width * CGFloat(min(max(percentage / 100, 0), 1)))
-                    }
-                }
-                .frame(height: 5)
-                .accessibilityHidden(true)
                 if isPresented, let reset = window.resetsAt, !display.stale, display.restrictionMessage == nil {
                     let forecastChanges = paceForecast ? display.paceForecastChanges(for: window) : []
                     TimelineView(ResetCountdownSchedule(reset: reset, alsoAt: forecastChanges)) { context in
-                        let countdown = QuotaDisplay.resetCountdown(reset.timeIntervalSince(context.date))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(countdown)
-                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                                .accessibilityLabel(accessibleName + ". " + countdown)
-                            if paceForecast, let forecast = display.paceForecastText(for: window, at: context.date) {
-                                Text(forecast)
-                                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                                    .accessibilityLabel(accessibleName + ". " + forecast + ". Estimate.")
-                                    .accessibilityIdentifier("pace-forecast")
-                            }
+                        let forecast = paceForecast ? display.paceForecast(for: window, at: context.date) : nil
+                        let remaining = reset.timeIntervalSince(context.date)
+                        VStack(alignment: .leading, spacing: 6) {
+                            quotaBar(
+                                percentage, projected: forecast.map(display.projectedPercentage), display: display)
+                            limitCaption(
+                                countdown: QuotaDisplay.shortResetCountdown(remaining),
+                                spokenCountdown: QuotaDisplay.resetCountdown(remaining),
+                                forecast: forecast.map {
+                                    QuotaDisplay.paceForecastText($0, now: context.date, mode: display.percentageMode)
+                                },
+                                warns: forecast?.exhausts ?? false,
+                                accessibleName: accessibleName)
                         }
                     }
+                } else {
+                    quotaBar(percentage, projected: nil, display: display)
                 }
+            }
+        }
+    }
+
+    /// The usage bar. With a forecast, a lighter stretch shows the change projected by the reset.
+    private func quotaBar(_ percentage: Double, projected: Double?, display: QuotaDisplay) -> some View {
+        let accent = Color(nsColor: display.provider.accentColor)
+        func fraction(_ value: Double) -> CGFloat { CGFloat(min(max(value / 100, 0), 1)) }
+        let solid = min(percentage, projected ?? percentage)
+        let reach = max(percentage, projected ?? percentage)
+        return GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.quaternary)
+                if reach > solid {
+                    Capsule().fill(accent.opacity(0.35)).frame(width: geometry.size.width * fraction(reach))
+                }
+                Capsule().fill(accent).frame(width: geometry.size.width * fraction(solid))
+            }
+        }
+        .frame(height: 5)
+        .accessibilityHidden(true)
+    }
+
+    /// One line under the bar: the countdown, then the forecast at the trailing edge.
+    /// The visible text is short; VoiceOver keeps the full sentences.
+    private func limitCaption(
+        countdown: String, spokenCountdown: String, forecast: String?, warns: Bool, accessibleName: String
+    ) -> some View {
+        let countdownText = Text(countdown)
+            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            .accessibilityLabel(accessibleName + ". " + spokenCountdown)
+        let forecastText = forecast.map { text in
+            Text(QuotaDisplay.shortPaceForecastText(text))
+                .font(.caption.weight(warns ? .medium : .regular)).monospacedDigit()
+                .foregroundStyle(warns ? .primary : .secondary)
+                .help(text + ". This is an estimate.")
+                .accessibilityLabel(accessibleName + ". " + text + ". Estimate.")
+                .accessibilityIdentifier("pace-forecast")
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                countdownText
+                Spacer(minLength: 0)
+                forecastText
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                countdownText
+                forecastText
             }
         }
     }

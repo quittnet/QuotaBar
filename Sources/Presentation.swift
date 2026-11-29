@@ -117,6 +117,12 @@ enum PaceForecast: Equatable {
     case lastsUntilReset(usedAtReset: Double)
 
     /// Early readings swing widely, so a window must be at least this far along before it gets a forecast.
+    /// Whether the limit is projected to run out by its reset.
+    var exhausts: Bool {
+        if case .lastsUntilReset(let usedAtReset) = self { return usedAtReset >= 100 }
+        return true
+    }
+
     static let minimumElapsedFraction = 0.05
     static let minimumElapsed: TimeInterval = 15 * 60
 
@@ -175,11 +181,34 @@ struct QuotaDisplay {
     /// The forecast line for a window, or nil when the reading can't support one.
     /// Freshness is judged at `date`, the moment it's drawn, which can be later than this display was built.
     func paceForecastText(for window: QuotaWindow, at date: Date) -> String? {
+        paceForecast(for: window, at: date).map { Self.paceForecastText($0, now: date, mode: percentageMode) }
+    }
+
+    /// The forecast for a window, under the same freshness rules as its text.
+    func paceForecast(for window: QuotaWindow, at date: Date) -> PaceForecast? {
         guard let reading, !stale, let validUntil, reading.fetchedAt <= date, date < validUntil,
-            restrictionMessage == nil, !hasReset(window),
-            let forecast = PaceForecast.estimate(window, sampledAt: reading.fetchedAt, now: date)
+            restrictionMessage == nil, !hasReset(window)
         else { return nil }
-        return Self.paceForecastText(forecast, now: date, mode: percentageMode)
+        return PaceForecast.estimate(window, sampledAt: reading.fetchedAt, now: date)
+    }
+
+    /// Where the bar would stand at the reset, in the same terms as `percentage(for:)`.
+    func projectedPercentage(_ forecast: PaceForecast) -> Double {
+        let used: Double
+        switch forecast {
+        case .lastsUntilReset(let usedAtReset): used = min(100, max(0, usedAtReset))
+        case .runsOut, .mayRunOutNow: used = 100
+        }
+        return percentageMode == .remaining ? 100 - used : used
+    }
+
+    /// The forecast without its "At this pace," lead, for the short note beside the countdown.
+    /// For example "Runs out ~3:40 PM" or "~25% left at reset".
+    static func shortPaceForecastText(_ text: String) -> String {
+        let lead = "At this pace, "
+        guard text.hasPrefix(lead) else { return text }
+        let rest = text.dropFirst(lead.count)
+        return rest.prefix(1).uppercased() + rest.dropFirst()
     }
 
     /// The moments a window's forecast line changes on its own: when the reading expires and when the
@@ -203,6 +232,19 @@ struct QuotaDisplay {
 
     static func resetCountdown(_ remaining: TimeInterval) -> String {
         guard remaining > 0 else { return "Awaiting update" }
+        return "Limit resets in " + countdownDuration(remaining, width: .wide)
+    }
+
+    /// The countdown in narrow units, such as "Resets in 2h 29m". It changes at the same moments as
+    /// `resetCountdown(_:)`, which stays the spoken label.
+    static func shortResetCountdown(_ remaining: TimeInterval, locale: Locale = .current) -> String {
+        guard remaining > 0 else { return "Awaiting update" }
+        return "Resets in " + countdownDuration(remaining, width: .narrow, locale: locale)
+    }
+
+    private static func countdownDuration(
+        _ remaining: TimeInterval, width: Duration.UnitsFormatStyle.UnitWidth, locale: Locale = .current
+    ) -> String {
         let units: Set<Duration.UnitsFormatStyle.Unit>
         let precision: Double
         switch remaining {
@@ -212,8 +254,7 @@ struct QuotaDisplay {
         default: (units, precision) = ([.seconds], 1)
         }
         let seconds = precision == 1 ? ceil(remaining) : floor(remaining / precision) * precision
-        let duration = Duration.seconds(seconds).formatted(.units(allowed: units, width: .wide))
-        return "Limit resets in " + duration
+        return Duration.seconds(seconds).formatted(.units(allowed: units, width: width).locale(locale))
     }
 
     static let refreshInterval: TimeInterval = 180

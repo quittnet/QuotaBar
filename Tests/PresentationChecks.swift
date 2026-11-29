@@ -332,6 +332,30 @@ enum PresentationChecks {
         precondition(fresh.paceForecastChanges(for: active) == [now + 195, now + 2 * hour])
         precondition(fresh.paceForecastChanges(for: week) == [now + 195])
         precondition(display([]).paceForecastChanges(for: active) == [now + 195, now + 2 * hour])
+        // The dropdown row: the bar's projected reach, the short countdown and the short forecast note.
+        precondition(fresh.paceForecast(for: active, at: now) == .runsOut(now + 2 * hour))
+        precondition(fresh.paceForecast(for: active, at: now + 195) == nil)
+        precondition(fresh.projectedPercentage(.runsOut(now)) == 0 && fresh.projectedPercentage(.mayRunOutNow) == 0)
+        precondition(display([lasting]).projectedPercentage(.lastsUntilReset(usedAtReset: 12.5)) == 87.5)
+        precondition(display([lasting], mode: .used).projectedPercentage(.lastsUntilReset(usedAtReset: 12.5)) == 12.5)
+        precondition(display([], mode: .used).projectedPercentage(.runsOut(now)) == 100)
+        precondition(display([]).projectedPercentage(.lastsUntilReset(usedAtReset: 130)) == 0)
+        precondition(PaceForecast.runsOut(now).exhausts && PaceForecast.mayRunOutNow.exhausts)
+        precondition(PaceForecast.lastsUntilReset(usedAtReset: 100).exhausts)
+        precondition(!PaceForecast.lastsUntilReset(usedAtReset: 99.9).exhausts)
+        let short = QuotaDisplay.shortPaceForecastText
+        precondition(short("At this pace, runs out ~1:39 AM") == "Runs out ~1:39 AM")
+        precondition(short("At this pace, ~87% left at reset") == "~87% left at reset")
+        precondition(short("At this pace, may run out any time") == "May run out any time")
+        precondition(short("Something else") == "Something else")
+        let english = Locale(identifier: "en_US")
+        for (seconds, expected) in [
+            (0.1, "1s"), (59, "59s"), (60, "1m"), (8_940, "2h 29m"), (8_999, "2h 29m"), (169_200, "1d 23h"),
+        ] {
+            let text = QuotaDisplay.shortResetCountdown(seconds, locale: english)
+            precondition(text == "Resets in " + expected, text)
+        }
+        precondition(QuotaDisplay.shortResetCountdown(0) == "Awaiting update")
         print("Pace forecast projection, thresholds, formatting and display gating checks passed")
     }
 }
