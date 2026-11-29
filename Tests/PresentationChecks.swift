@@ -200,5 +200,138 @@ enum PresentationChecks {
         precondition(atLimit.limitingWindow == over && atLimit.title == "110%")
         precondition(QuotaDisplay.percent(.greatestFiniteMagnitude).hasSuffix("%"))
         print("Menu percentage modes, stale, unavailable, zero, reset and weekly-only checks passed")
+        checkPaceForecast()
+    }
+
+    static func checkPaceForecast() {
+        let now = Date(timeIntervalSince1970: 1_795_867_200)  // November 28, 2026 at 12:00 UTC
+        let hour: TimeInterval = 3_600
+        func session(used: Double, elapsed: TimeInterval, minutes: Int? = 300) -> QuotaWindow {
+            let length = TimeInterval(minutes ?? 300) * 60
+            return QuotaWindow(minutes: minutes, used: used, resetsAt: now.addingTimeInterval(length - elapsed))
+        }
+        func est(_ window: QuotaWindow, at date: Date) -> PaceForecast? {
+            PaceForecast.estimate(window, sampledAt: date, now: date)
+        }
+        // 50% after 2 hours is 25% an hour, so the other 50% lasts 2 more hours, before the reset 3 hours out.
+        precondition(est(session(used: 50, elapsed: 2 * hour), at: now) == .runsOut(now + 2 * hour))
+        // 40% after 2 hours reaches 100% exactly at the reset, which counts as lasting.
+        // 40% after 2 hours reaches 100% exactly at the reset, which counts as lasting.
+        precondition(est(session(used: 40, elapsed: 2 * hour), at: now) == .lastsUntilReset(usedAtReset: 100))
+        // 10% after 4 of 5 hours ends the window at 12.5% used.
+        precondition(est(session(used: 10, elapsed: 4 * hour), at: now) == .lastsUntilReset(usedAtReset: 12.5))
+        // A 5-hour window needs 15 minutes; a week needs 5% of its length, 8.4 hours.
+        precondition(est(session(used: 5, elapsed: 14 * 60), at: now) == nil)
+        precondition(est(session(used: 5, elapsed: 15 * 60), at: now) != nil)
+        precondition(est(session(used: 5, elapsed: 8 * hour, minutes: 10_080), at: now) == nil)
+        precondition(
+            est(session(used: 5, elapsed: 9 * hour, minutes: 10_080), at: now)
+                == .lastsUntilReset(usedAtReset: 5 * 604_800 / (9 * hour)))
+        precondition(
+            est(session(used: 60, elapsed: 24 * hour, minutes: 10_080), at: now)
+                == .runsOut(now + 16 * hour))
+        for used in [0, 100, 110, -1, Double.nan, Double.infinity] {
+            precondition(est(session(used: used, elapsed: 2 * hour), at: now) == nil)
+        }
+        precondition(est(QuotaWindow(minutes: nil, used: 50, resetsAt: now + hour), at: now) == nil)
+        precondition(est(QuotaWindow(minutes: 300, used: 50, resetsAt: nil), at: now) == nil)
+        precondition(est(QuotaWindow(minutes: 0, used: 50, resetsAt: now + hour), at: now) == nil)
+        precondition(est(QuotaWindow(minutes: 300, used: 50, resetsAt: now), at: now) == nil)
+        // A reset further out than the window's own length can't be placed in the window.
+        precondition(
+            est(QuotaWindow(minutes: 300, used: 50, resetsAt: now + 6 * hour), at: now) == nil)
+
+        // The pace comes from the sample time. A 3-minute-old reading of 50% after 2 hours still runs out
+        // 2 hours after its sample, and a run-out already passed by the time it's shown says so.
+        let sampled = session(used: 50, elapsed: 2 * hour)
+        precondition(
+            PaceForecast.estimate(sampled, sampledAt: now, now: now + 180) == .runsOut(now + 2 * hour))
+        let nearlyOut = session(used: 99.9, elapsed: 4 * hour)
+        precondition(PaceForecast.estimate(nearlyOut, sampledAt: now, now: now + 180) == .mayRunOutNow)
+        precondition(PaceForecast.estimate(sampled, sampledAt: now + 3 * hour + 1, now: now) == nil)
+
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let locale = Locale(identifier: "en_US")
+        func text(_ forecast: PaceForecast) -> String {
+            QuotaDisplay.paceForecastText(forecast, now: now, calendar: utc, locale: locale)
+                .replacingOccurrences(of: "\u{202F}", with: " ")
+        }
+        // The amount at reset follows the percentage mode, in whole numbers that never round a partly used
+        // window to 0% or 100%. Reaching 100% exactly at the reset says so.
+        func atReset(_ used: Double, _ mode: PercentageMode = .remaining) -> String {
+            QuotaDisplay.paceForecastText(.lastsUntilReset(usedAtReset: used), now: now, mode: mode)
+        }
+        precondition(atReset(75) == "At this pace, ~25% left at reset")
+        precondition(atReset(75, .used) == "At this pace, ~75% used at reset")
+        precondition(atReset(12.5) == "At this pace, ~87% left at reset", atReset(12.5))
+        precondition(atReset(99.8) == "At this pace, ~1% left at reset" && atReset(99.8, .used).contains("~99% used"))
+        precondition(atReset(0.2) == "At this pace, ~99% left at reset" && atReset(0.2, .used).contains("~1% used"))
+        precondition(atReset(100) == "At this pace, runs out right at reset" && atReset(100, .used) == atReset(100))
+        precondition(text(.mayRunOutNow) == "At this pace, may run out any time")
+        let nextWeek = text(.runsOut(now + 7 * 86_400))
+        precondition(nextWeek.contains("Dec 5") && !nextWeek.contains("Sat"), nextWeek)
+        // At 1:50 a.m. EDT on November 1, 2026, clocks fall back. 20 minutes later reads 1:10 a.m. again,
+        // so the zone tells it apart. Times on the same side of the change stay unlabeled.
+        var eastern = Calendar(identifier: .gregorian)
+        eastern.timeZone = TimeZone(identifier: "America/New_York")!
+        let beforeChange = Date(timeIntervalSince1970: 1_793_512_200)
+        let repeated = QuotaDisplay.paceForecastText(
+            .runsOut(beforeChange + 20 * 60), now: beforeChange, calendar: eastern, locale: locale)
+        precondition(repeated.contains("1:10") && repeated.contains("EST"), repeated)
+        let sameSide = QuotaDisplay.paceForecastText(
+            .runsOut(beforeChange + 5 * 60), now: beforeChange, calendar: eastern, locale: locale)
+        precondition(sameSide.contains("1:55") && !sameSide.contains("EDT"), sameSide)
+        precondition(
+            text(.runsOut(now + 3 * hour + 40 * 60)) == "At this pace, runs out ~3:40 PM",
+            text(.runsOut(now + 3 * hour + 40 * 60)))
+        let tomorrow = text(.runsOut(now + 21 * hour + 15 * 60))
+        precondition(tomorrow.hasPrefix("At this pace, runs out ~") && tomorrow.contains("Sun"), tomorrow)
+        precondition(tomorrow.contains("9:15 AM"), tomorrow)
+
+        // The display adds the reading's own checks. A run-out time reads the same in either percentage mode;
+        // the amount at reset follows the mode.
+        let active = session(used: 50, elapsed: 2 * hour)
+        let week = session(used: 10, elapsed: 2 * hour, minutes: 10_080)
+        func display(
+            _ windows: [QuotaWindow], age: TimeInterval = 0, failed: Bool = false, allowed: Bool? = nil,
+            mode: PercentageMode = .remaining
+        ) -> QuotaDisplay {
+            QuotaDisplay(
+                reading: QuotaReading(fetchedAt: now - age, windows: windows, ordinaryUsageAllowed: allowed), now: now,
+                failed: failed, refreshing: false, percentageMode: mode)
+        }
+        let remaining = display([active, week]).paceForecastText(for: active, at: now)
+        precondition(
+            remaining != nil
+                && remaining == display([active, week], mode: .used).paceForecastText(for: active, at: now))
+        precondition(
+            display([active, week]).paceForecastText(for: week, at: now) == nil, "Each window has its own threshold.")
+        let lasting = session(used: 10, elapsed: 4 * hour)
+        precondition(display([lasting]).paceForecastText(for: lasting, at: now) == "At this pace, ~87% left at reset")
+        precondition(
+            display([lasting], mode: .used).paceForecastText(for: lasting, at: now)
+                == "At this pace, ~13% used at reset")
+        precondition(
+            display([active], age: 600).paceForecastText(for: active, at: now) == nil, "Stale readings get none.")
+        precondition(display([active], failed: true).paceForecastText(for: active, at: now) == nil)
+        precondition(display([active], allowed: false).paceForecastText(for: active, at: now) == nil)
+        let ended = QuotaWindow(minutes: 300, used: 50, resetsAt: now - 1)
+        precondition(display([ended, week]).paceForecastText(for: ended, at: now) == nil)
+        // A display built earlier is judged when the line is drawn: past the reading's 195 seconds, or once
+        // another window in the same reading resets, the forecast goes away.
+        let fresh = display([active, week])
+        precondition(fresh.paceForecastText(for: active, at: now + 194) != nil)
+        precondition(fresh.paceForecastText(for: active, at: now + 195) == nil)
+        precondition(fresh.paceForecastText(for: active, at: now - 1) == nil)
+        let soonEnding = QuotaWindow(minutes: 300, used: 20, resetsAt: now + 60)
+        let sibling = display([active, soonEnding])
+        precondition(sibling.paceForecastText(for: active, at: now + 59) != nil)
+        precondition(sibling.paceForecastText(for: active, at: now + 60) == nil)
+        // Redraws are due when the reading expires and when the run-out passes.
+        precondition(fresh.paceForecastChanges(for: active) == [now + 195, now + 2 * hour])
+        precondition(fresh.paceForecastChanges(for: week) == [now + 195])
+        precondition(display([]).paceForecastChanges(for: active) == [now + 195, now + 2 * hour])
+        print("Pace forecast projection, thresholds, formatting and display gating checks passed")
     }
 }

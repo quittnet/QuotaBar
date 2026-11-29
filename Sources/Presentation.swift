@@ -108,7 +108,91 @@ enum PercentageMode: String, CaseIterable {
     var toggled: Self { self == .remaining ? .used : .remaining }
 }
 
+/// A straight-line projection of when a window reaches 100% at its average pace since the window opened.
+/// It uses only the current reading, so it reflects average use over the window, not the latest burst.
+enum PaceForecast: Equatable {
+    case runsOut(Date)
+    case mayRunOutNow
+    /// The window lasts, with this much of it used when it resets (at most 100).
+    case lastsUntilReset(usedAtReset: Double)
+
+    /// Early readings swing widely, so a window must be at least this far along before it gets a forecast.
+    static let minimumElapsedFraction = 0.05
+    static let minimumElapsed: TimeInterval = 15 * 60
+
+    /// Measures the pace when the reading was sampled, so an older reading doesn't look slower than it was.
+    static func estimate(_ window: QuotaWindow, sampledAt sample: Date, now: Date) -> Self? {
+        guard let minutes = window.minutes, minutes > 0, let reset = window.resetsAt, reset > now, reset > sample,
+            window.used.isFinite, window.used > 0, window.used < 100
+        else { return nil }
+        let length = TimeInterval(minutes) * 60
+        let elapsed = length - reset.timeIntervalSince(sample)
+        // A reset further out than the window's length means the report doesn't match the window. Skip it.
+        guard elapsed >= max(minimumElapsed, length * minimumElapsedFraction), elapsed <= length else { return nil }
+        let runOut = sample.addingTimeInterval((100 - window.used) * elapsed / window.used)
+        guard runOut < reset else { return .lastsUntilReset(usedAtReset: min(100, window.used * length / elapsed)) }
+        return runOut > now ? .runsOut(runOut) : .mayRunOutNow
+    }
+}
+
 struct QuotaDisplay {
+    /// The dropdown line for a pace forecast, such as "At this pace, runs out ~3:40 PM" or
+    /// "At this pace, ~25% left at reset". The amount at reset follows the percentage mode.
+    static func paceForecastText(
+        _ forecast: PaceForecast, now: Date, mode: PercentageMode = .remaining, calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> String {
+        switch forecast {
+        case .lastsUntilReset(let usedAtReset):
+            guard usedAtReset < 100 else { return "At this pace, runs out right at reset" }
+            // Round once, so the two modes always add up to 100. A partly used window never shows 0% or 100%.
+            let used = min(99, max(1, Int(usedAtReset.rounded())))
+            let whole = mode == .remaining ? 100 - used : used
+            return "At this pace, ~\(whole)% " + (mode == .remaining ? "left" : "used") + " at reset"
+        case .mayRunOutNow:
+            return "At this pace, may run out any time"
+        case .runsOut(let date):
+            var style = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar)
+            style.timeZone = calendar.timeZone
+            // Across a daylight-saving change a clock time can repeat, so name the zone to tell them apart.
+            let zone = calendar.timeZone
+            if zone.isDaylightSavingTime(for: date) != zone.isDaylightSavingTime(for: now) {
+                style = style.timeZone(.specificName(.short))
+            }
+            let days =
+                calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date))
+                .day ?? 0
+            // A weekday alone is ambiguous a week or more out, so those show the date.
+            if days >= 7 {
+                style = style.month(.abbreviated).day()
+            } else if days > 0 {
+                style = style.weekday(.abbreviated)
+            }
+            return "At this pace, runs out ~" + date.formatted(style)
+        }
+    }
+
+    /// The forecast line for a window, or nil when the reading can't support one.
+    /// Freshness is judged at `date`, the moment it's drawn, which can be later than this display was built.
+    func paceForecastText(for window: QuotaWindow, at date: Date) -> String? {
+        guard let reading, !stale, let validUntil, reading.fetchedAt <= date, date < validUntil,
+            restrictionMessage == nil, !hasReset(window),
+            let forecast = PaceForecast.estimate(window, sampledAt: reading.fetchedAt, now: date)
+        else { return nil }
+        return Self.paceForecastText(forecast, now: date, mode: percentageMode)
+    }
+
+    /// The moments a window's forecast line changes on its own: when the reading expires and when the
+    /// projected run-out passes. The dropdown redraws at these as well as on its countdown schedule.
+    func paceForecastChanges(for window: QuotaWindow) -> [Date] {
+        guard let reading, let validUntil else { return [] }
+        var dates = [validUntil]
+        if case .runsOut(let runOut) = PaceForecast.estimate(window, sampledAt: reading.fetchedAt, now: now) {
+            dates.append(runOut)
+        }
+        return dates
+    }
+
     static func refreshCountdown(_ remaining: TimeInterval) -> String {
         guard remaining > 0 else { return "Refresh due" }
         if remaining >= 60 {

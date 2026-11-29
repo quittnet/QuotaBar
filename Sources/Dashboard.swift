@@ -81,6 +81,8 @@ struct Dashboard: View {
     var setCompactLimits: (@MainActor @Sendable (Bool) -> Void)? = nil
     var smallText = false
     var setSmallText: (@MainActor @Sendable (Bool) -> Void)? = nil
+    var paceForecast = true
+    var setPaceForecast: (@MainActor @Sendable (Bool) -> Void)? = nil
     let page: Page
     let selectPage: @MainActor @Sendable (Page) -> Void
     let detailsExpanded: Bool
@@ -587,6 +589,14 @@ struct Dashboard: View {
                 .help("Draw the menu bar readings in a smaller font.")
                 .accessibilityIdentifier("settings-small-menu-bar-text")
             }
+            if let setPaceForecast {
+                Toggle(isOn: Binding(get: { paceForecast }, set: setPaceForecast)) {
+                    Text("Pace Forecast").frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .toggleStyle(.switch)
+                .help("Estimate when each limit runs out if you keep using it at your average pace so far.")
+                .accessibilityIdentifier("settings-pace-forecast")
+            }
             settingsChoice("Show Percentage As", compact: compact) {
                 Picker(
                     "Show Percentage As", selection: Binding(get: { display.percentageMode }, set: selectPercentageMode)
@@ -844,11 +854,20 @@ struct Dashboard: View {
                 .frame(height: 5)
                 .accessibilityHidden(true)
                 if isPresented, let reset = window.resetsAt, !display.stale, display.restrictionMessage == nil {
-                    TimelineView(ResetCountdownSchedule(reset: reset)) { context in
+                    let forecastChanges = paceForecast ? display.paceForecastChanges(for: window) : []
+                    TimelineView(ResetCountdownSchedule(reset: reset, alsoAt: forecastChanges)) { context in
                         let countdown = QuotaDisplay.resetCountdown(reset.timeIntervalSince(context.date))
-                        Text(countdown)
-                            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                            .accessibilityLabel(accessibleName + ". " + countdown)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(countdown)
+                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                .accessibilityLabel(accessibleName + ". " + countdown)
+                            if paceForecast, let forecast = display.paceForecastText(for: window, at: context.date) {
+                                Text(forecast)
+                                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                    .accessibilityLabel(accessibleName + ". " + forecast + ". Estimate.")
+                                    .accessibilityIdentifier("pace-forecast")
+                            }
+                        }
                     }
                 }
             }
@@ -874,19 +893,28 @@ struct RefreshCountdownSchedule: TimelineSchedule {
 /// Long countdowns display whole hours or minutes. Schedule the next change in the displayed unit.
 struct ResetCountdownSchedule: TimelineSchedule {
     let reset: Date
+    /// Extra moments to redraw, such as when a pace forecast changes. Ones at or after the reset are ignored.
+    var alsoAt: [Date] = []
 
     func entries(from startDate: Date, mode: Mode) -> some Sequence<Date> {
         sequence(first: startDate) { current in
-            let remaining = reset.timeIntervalSince(current)
-            guard remaining > 0 else { return nil }
-            if remaining < 60 {
-                return reset.addingTimeInterval(1 - ceil(remaining))
-            }
-            let unit: TimeInterval = remaining >= 86_400 ? 3_600 : 60
-            // The formatter rounds down, so the label changes just after the exact boundary.
-            let next = current.addingTimeInterval(remaining.truncatingRemainder(dividingBy: unit) + 0.001)
-            return next > current ? next : reset
+            guard let countdown = countdownEntry(after: current) else { return nil }
+            // A hair after the moment, so a check like `date < validUntil` sees the new side of it.
+            let extra = alsoAt.lazy.map { $0.addingTimeInterval(0.001) }.filter { $0 > current && $0 < reset }.min()
+            return extra.map { min($0, countdown) } ?? countdown
         }
+    }
+
+    private func countdownEntry(after current: Date) -> Date? {
+        let remaining = reset.timeIntervalSince(current)
+        guard remaining > 0 else { return nil }
+        if remaining < 60 {
+            return reset.addingTimeInterval(1 - ceil(remaining))
+        }
+        let unit: TimeInterval = remaining >= 86_400 ? 3_600 : 60
+        // The formatter rounds down, so the label changes just after the exact boundary.
+        let next = current.addingTimeInterval(remaining.truncatingRemainder(dividingBy: unit) + 0.001)
+        return next > current ? next : reset
     }
 }
 

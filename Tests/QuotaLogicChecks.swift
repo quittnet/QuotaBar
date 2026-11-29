@@ -68,6 +68,20 @@ struct QuotaLogicChecks {
         precondition(initial.count == 3 && initial[0] < initial[1] && initial[1] < initial[2])
         let ended = ResetCountdownSchedule(reset: start).entries(from: start, mode: .normal)
         precondition(Array(ended) == [start])
+
+        // A forecast adds its own redraw moments between the countdown's, just after each one, and never
+        // past the reset. The countdown's own entries stay the same.
+        let reset = start.addingTimeInterval(3_600.4)
+        let plain = Array(ResetCountdownSchedule(reset: reset).entries(from: start, mode: .normal))
+        let marks = [start + 9.1, start + 195, start + 7_200, start - 5]
+        let forecast = Array(
+            ResetCountdownSchedule(reset: reset, alsoAt: marks).entries(from: start, mode: .normal))
+        func hasEntry(_ offset: TimeInterval) -> Bool {
+            forecast.contains { abs($0.timeIntervalSince(start) - offset) < 0.0001 }
+        }
+        precondition(hasEntry(9.101) && hasEntry(195.001))
+        precondition(Set(plain).isSubset(of: Set(forecast)) && forecast.count == plain.count + 2)
+        precondition(zip(forecast, forecast.dropFirst()).allSatisfy { $0 < $1 } && forecast.last == reset)
     }
 
     static func checkCLIChoiceOrdering() async throws {
@@ -916,6 +930,12 @@ struct QuotaLogicChecks {
         precondition(!launch().smallMenuBarText, "The menu bar's own text size is the default.")
         launch().setSmallMenuBarText(true)
         precondition(defaults.bool(forKey: "smallMenuBarText") && launch().smallMenuBarText)
+        precondition(launch().showsPaceForecast, "The pace forecast is on by default.")
+        precondition(defaults.object(forKey: "showPaceForecast") == nil, "The default isn't written until changed.")
+        launch().setShowsPaceForecast(false)
+        precondition(defaults.object(forKey: "showPaceForecast") as? Bool == false && !launch().showsPaceForecast)
+        launch().setShowsPaceForecast(true)
+        precondition(defaults.bool(forKey: "showPaceForecast") && launch().showsPaceForecast)
         print("Menu bar limits settings persisted per provider across relaunch.")
     }
 

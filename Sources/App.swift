@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var showTokenSpend: Bool
     private(set) var compactMenuBarLimits: Bool
     private(set) var smallMenuBarText: Bool
+    private(set) var showsPaceForecast: Bool
     private var dailyUsageMode: DailyUsageMode
     private var updaterObservation: AnyCancellable?
     private var badges: MenuBarBadges?
@@ -145,6 +146,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.showTokenSpend = defaults.bool(forKey: "showTokenSpend")
         self.compactMenuBarLimits = defaults.bool(forKey: Self.compactMenuBarLimitsKey)
         self.smallMenuBarText = defaults.bool(forKey: Self.smallMenuBarTextKey)
+        // On unless the person turned it off.
+        self.showsPaceForecast = defaults.object(forKey: Self.paceForecastKey) as? Bool ?? true
         self.dailyUsageMode = DailyUsageMode.saved(in: defaults)
         self.resets = resetStore ?? UsageResets()
         self.redeem = redeem
@@ -290,6 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             selectMenuBarLimits: { owner()?.selectMenuBarLimits($0, for: $1) },
             compactLimits: compactMenuBarLimits, setCompactLimits: { owner()?.setCompactMenuBarLimits($0) },
             smallText: smallMenuBarText, setSmallText: { owner()?.setSmallMenuBarText($0) },
+            paceForecast: showsPaceForecast, setPaceForecast: { owner()?.setShowsPaceForecast($0) },
             page: page, selectPage: { owner()?.selectPage($0) },
             detailsExpanded: detailsExpanded, setDetailsExpanded: { owner()?.setDetailsExpanded($0) },
             showSpend: showTokenSpend, setShowSpend: { owner()?.setShowSpend($0) },
@@ -562,6 +566,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard small != smallMenuBarText else { return }
         smallMenuBarText = small
         defaults.set(small, forKey: Self.smallMenuBarTextKey)
+        updateViews()
+    }
+
+    static let paceForecastKey = "showPaceForecast"
+
+    func setShowsPaceForecast(_ shows: Bool) {
+        guard shows != showsPaceForecast else { return }
+        showsPaceForecast = shows
+        defaults.set(shows, forKey: Self.paceForecastKey)
         updateViews()
     }
 
