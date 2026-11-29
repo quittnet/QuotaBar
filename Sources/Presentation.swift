@@ -117,7 +117,10 @@ struct PaceHistory {
         init?(_ window: QuotaWindow) {
             guard let minutes = window.minutes, minutes > 0, let reset = window.resetsAt else { return nil }
             self.minutes = minutes
-            self.reset = reset
+            // Match on the minute, so sub-second differences between reports of the same reset still
+            // land in one period. Real periods of the same length are hours apart.
+            self.reset = Date(
+                timeIntervalSinceReferenceDate: (reset.timeIntervalSinceReferenceDate / 60).rounded() * 60)
         }
     }
 
@@ -135,6 +138,9 @@ struct PaceHistory {
     private static let maximumGap: TimeInterval = 12 * 60
     private static let minimumInterval: TimeInterval = 5 * 60
     private static let sampleSpacing: TimeInterval = 30
+    /// Recent pace covers at most `retention`, which says little about a much longer limit. Over a weekly
+    /// limit, one short session would be projected across days, so longer limits keep the window average.
+    static let maximumRecentPaceWindow: TimeInterval = 12 * 60 * 60
     private var samplesByPeriod: [Period: [Sample]] = [:]
     private var workspaceFingerprint: String?
     private var accountFingerprint: String?
@@ -163,8 +169,9 @@ struct PaceHistory {
                 next.removeValue(forKey: period)
                 continue
             }
-            guard period.reset > date, period.reset.timeIntervalSince(date) <= Double(period.minutes) * 60,
-                (0...100).contains(window.used)
+            let length = Double(period.minutes) * 60
+            guard length <= Self.maximumRecentPaceWindow, let reset = window.resetsAt, reset > date,
+                reset.timeIntervalSince(date) <= length, (0...100).contains(window.used)
             else { continue }
             let sample = Sample(date: date, used: window.used)
             var samples = samplesByPeriod[period] ?? []
@@ -193,7 +200,8 @@ struct PaceHistory {
     }
 
     func recentPace(for window: QuotaWindow, sampledAt date: Date) -> RecentPace? {
-        guard let period = Period(window), let samples = samplesByPeriod[period],
+        guard let period = Period(window), Double(period.minutes) * 60 <= Self.maximumRecentPaceWindow,
+            let samples = samplesByPeriod[period],
             let last = samples.last, last.date == date, last.used == window.used,
             let middle = samples.last(where: { $0.date <= last.date - Self.minimumInterval }),
             let first = samples.last(where: { $0.date <= middle.date - Self.minimumInterval })
@@ -203,8 +211,9 @@ struct PaceHistory {
         let firstRate = (middle.used - first.used) / firstInterval
         let secondRate = (last.used - middle.used) / secondInterval
         let rate = (last.used - first.used) / (firstInterval + secondInterval)
-        // Allow for whole-percentage reporting and modest variation between the two intervals.
-        let tolerance = max(1 / min(firstInterval, secondInterval), rate * 0.5)
+        // Whole-percentage reporting can shift each interval's change by one point, so the two rates can
+        // differ by up to 1/first + 1/second from rounding alone. Also allow modest real variation.
+        let tolerance = max(1 / firstInterval + 1 / secondInterval, rate * 0.5)
         return RecentPace(rate: rate, steady: abs(firstRate - secondRate) <= tolerance)
     }
 }

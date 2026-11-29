@@ -448,6 +448,44 @@ enum PresentationChecks {
             combined.paceForecast(for: weekly, at: weeklySample.fetchedAt)
                 == display(weeklySample).paceForecast(for: weekly, at: weeklySample.fetchedAt),
             "A window without its own history keeps the full-window estimate.")
+
+        // A weekly limit with its own recent history still keeps the full-window estimate. One whole-point
+        // tick in ten minutes is 19 times the weekly average and would otherwise forecast a run-out in a day.
+        let weeklyReset = start + (10_080 - 2 * 1_440) * minute
+        func weeklyReading(_ elapsed: TimeInterval, _ used: Double) -> QuotaReading {
+            QuotaReading(
+                fetchedAt: start + elapsed * minute,
+                windows: [QuotaWindow(minutes: 10_080, used: used, resetsAt: weeklyReset)],
+                resetAccountFingerprint: "account-a")
+        }
+        var weeklyHistory = PaceHistory()
+        for sample in [weeklyReading(100, 15), weeklyReading(105, 15), weeklyReading(110, 16)] {
+            weeklyHistory.record(sample)
+        }
+        let weeklyTick = weeklyReading(110, 16)
+        precondition(
+            forecast(weeklyTick, history: weeklyHistory) == forecast(weeklyTick),
+            "A short session does not move a weekly forecast.")
+        guard case .lastsUntilReset = forecast(weeklyTick, history: weeklyHistory) else {
+            preconditionFailure("Light weekly use lasts until the reset.")
+        }
+
+        // Reports of the same reset that differ by under a second still share history.
+        var jittered = PaceHistory()
+        for (elapsed, used, offset) in [(105.0, 42.0, 0.3), (110, 44, -0.2), (115, 46, 0.1), (120, 55, 0.4)] {
+            jittered.record(reading(elapsed, used, resetAt: reset + offset))
+        }
+        precondition(
+            forecast(reading(120, 55, resetAt: reset + 0.4), history: jittered) == .paceChanging,
+            "Sub-second reset differences keep the recent history.")
+
+        // Steady use reported in whole points over 12 and 5 minute intervals rounds to 2 and 2 points.
+        // Rounding alone makes the two rates differ, which is not a change of pace.
+        var rounded = PaceHistory()
+        for sample in [reading(200, 10), reading(212, 12), reading(217, 14)] { rounded.record(sample) }
+        guard case .lastsUntilReset = forecast(reading(217, 14), history: rounded) else {
+            preconditionFailure("Whole-point rounding of a steady pace is not a pace change.")
+        }
         print("Recent pace replay, stability and history boundary checks passed")
     }
 }
