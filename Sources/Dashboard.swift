@@ -930,11 +930,11 @@ struct Dashboard: View {
         countdown: String, spokenCountdown: String, forecast: String?, warns: Bool, accessibleName: String
     ) -> some View {
         let countdownText = Text(countdown)
-            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            .font(.callout).monospacedDigit().foregroundStyle(.secondary)
             .accessibilityLabel(accessibleName + ". " + spokenCountdown)
         let forecastText = forecast.map { text in
             Text(QuotaDisplay.shortPaceForecastText(text))
-                .font(.caption.weight(warns ? .medium : .regular)).monospacedDigit()
+                .font(.callout.weight(warns ? .medium : .regular)).monospacedDigit()
                 .foregroundStyle(warns ? .primary : .secondary)
                 .help(text + ". This is an estimate.")
                 .accessibilityLabel(accessibleName + ". " + text + ". Estimate.")
