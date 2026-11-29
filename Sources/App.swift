@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private final class ProviderState {
         var reading: QuotaReading?
+        var paceHistory = PaceHistory()
         var failure: String?
         var missingCLI = false
         var pendingCLIChoice: UUID?
@@ -96,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var claudeConnectionCheck: Task<Void, Never>?
     private var claudeConnectionCheckPending = false
     private var claudeUsesLegacyReport = false
+    private var claudeQuotaDirectory: URL?
     private var canDisconnectClaude = false
     private var connectingClaude = false
     private var claudeSetupError: String?
@@ -163,7 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             refreshing: state.refreshing && networkAvailable != false, provider: source,
             percentageMode: percentageMode,
             restrictionUnconfirmed: state.restrictionUnconfirmed, menuBarLimits: menuBarLimits[source] ?? .fiveHour,
-            compactLimits: compactMenuBarLimits)
+            compactLimits: compactMenuBarLimits, paceHistory: state.paceHistory)
     }
 
     var display: QuotaDisplay { display(for: provider) }
@@ -589,6 +591,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func setShowsPaceForecast(_ shows: Bool) {
         guard shows != showsPaceForecast else { return }
         showsPaceForecast = shows
+        if !shows {
+            for source in UsageProvider.allCases { state(for: source).paceHistory.record(nil) }
+        }
         defaults.set(shows, forKey: Self.paceForecastKey)
         updateViews()
     }
@@ -672,6 +677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func finishReset(_ outcome: QuotaResetClaimResult) {
+        if outcome == .reset || outcome == .accountChanged { codex.paceHistory.record(nil) }
         resets.finish(outcome, reading: codex.reading)
         if networkAvailable == false {
             updateViews()
@@ -926,6 +932,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let state = state(for: source)
         state.generation += 1
         state.needsVerification = true
+        state.paceHistory.record(nil)
         if source == .codex, resets.phase == .confirming {
             resets.cancelInvalidConfirmation(display(for: .codex))
         }
@@ -940,7 +947,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.restrictionUnconfirmed = false
         state.consecutiveFailures = 0
         if source == .codex { resets.clearUnverifiedBalanceNotice(for: nil) }
-        if source == .claude { claudeUsesLegacyReport = false }
+        if source == .claude {
+            claudeUsesLegacyReport = false
+            claudeQuotaDirectory = nil
+        }
     }
 
     private func clearProviderResults(_ source: UsageProvider) {
@@ -1110,14 +1120,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let profile = source == .claude ? ClaudeProfile.resolve(defaults: defaults) : nil
         updateViews()
         Task {
-            let (result, usesLegacyReport) = await Task.detached(priority: .utility) {
-                () -> (Result<QuotaReading?, Error>, Bool) in
+            let (result, usesLegacyReport, quotaDirectory) = await Task.detached(priority: .utility) {
+                () -> (Result<QuotaReading?, Error>, Bool, URL?) in
                 guard let profile else {
-                    return (Result { try readCodex(needsUserIdentity) }, false)
+                    return (Result { try readCodex(needsUserIdentity) }, false, nil)
                 }
                 var legacy = trigger == .legacyCache
+                var quotaDirectory: URL?
                 let reading = Result {
-                    try ClaudeProfile.read(at: profile) { _ in
+                    try ClaudeProfile.read(at: profile) { directory in
+                        quotaDirectory = directory
                         if !legacy {
                             do {
                                 return try readClaude()
@@ -1128,7 +1140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         return try readLegacyClaude()
                     }
                 }
-                return (reading, legacy)
+                return (reading, legacy, quotaDirectory)
             }.value
             let requestedTrigger = state.refreshTrigger
             state.refreshTrigger = nil
@@ -1140,9 +1152,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if case .failure(ClaudeProfile.ReadError.directoryChanged) = result {
                 state.reading = nil
+                state.paceHistory.record(nil)
                 state.missingCLI = false
                 state.needsVerification = true
                 claudeUsesLegacyReport = false
+                claudeQuotaDirectory = nil
                 if retryingClaudeProfile {
                     state.failure = "Claude’s profile changed during refresh. QuotaBar will check again shortly."
                     state.retryAt = quotaNow().addingTimeInterval(5)
@@ -1154,7 +1168,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             if source == .claude {
+                if claudeUsesLegacyReport != usesLegacyReport || claudeQuotaDirectory != quotaDirectory {
+                    state.paceHistory.record(nil)
+                }
                 claudeUsesLegacyReport = usesLegacyReport
+                claudeQuotaDirectory = quotaDirectory
             }
             let retryOnFailure = retryLaunchReadOnFailure.remove(source) != nil
             switch result {
@@ -1169,7 +1187,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     resets.received(reading, generation: resetReadGeneration)
                     state.balancePoll = resets.nextBalancePoll(for: reading, at: quotaNow())
                 }
+                if showsPaceForecast {
+                    state.paceHistory.record(state.restrictionUnconfirmed ? nil : reading)
+                }
             case .failure(let error):
+                state.paceHistory.record(nil)
                 state.missingCLI =
                     (error as? QuotaError) == .codexNotFound || (error as? ClaudeUsageClient.Failure) == .notInstalled
                 state.failure =

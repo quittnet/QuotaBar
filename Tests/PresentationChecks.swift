@@ -201,6 +201,7 @@ enum PresentationChecks {
         precondition(QuotaDisplay.percent(.greatestFiniteMagnitude).hasSuffix("%"))
         print("Menu percentage modes, stale, unavailable, zero, reset and weekly-only checks passed")
         checkPaceForecast()
+        checkRecentPaceForecast()
     }
 
     static func checkPaceForecast() {
@@ -357,5 +358,96 @@ enum PresentationChecks {
         }
         precondition(QuotaDisplay.shortResetCountdown(0) == "Awaiting update")
         print("Pace forecast projection, thresholds, formatting and display gating checks passed")
+    }
+
+    static func checkRecentPaceForecast() {
+        let start = Date(timeIntervalSince1970: 1_795_867_200)
+        let minute: TimeInterval = 60
+        let reset = start + 300 * minute
+        func reading(
+            _ elapsed: TimeInterval, _ used: Double, resetAt: Date? = nil, account: String = "account-a"
+        ) -> QuotaReading {
+            let window = QuotaWindow(minutes: 300, used: used, resetsAt: resetAt ?? reset)
+            return QuotaReading(
+                fetchedAt: start + elapsed * minute, windows: [window], resetAccountFingerprint: account)
+        }
+        func display(_ sample: QuotaReading, history: PaceHistory = PaceHistory()) -> QuotaDisplay {
+            QuotaDisplay(reading: sample, now: sample.fetchedAt, failed: false, refreshing: false, paceHistory: history)
+        }
+        func forecast(_ sample: QuotaReading, history: PaceHistory = PaceHistory()) -> PaceForecast? {
+            display(sample, history: history).paceForecast(for: sample.windows[0], at: sample.fetchedAt)
+        }
+
+        var history = PaceHistory()
+        for sample in [reading(105, 42), reading(110, 44), reading(115, 46)] { history.record(sample) }
+        let steady = reading(115, 46)
+        precondition(forecast(steady, history: history) == forecast(steady), "Regular use keeps the original pace.")
+
+        let burst = reading(120, 55)
+        history.record(burst)
+        let burstDisplay = display(burst, history: history)
+        let burstWindow = burst.windows[0]
+        precondition(forecast(burst, history: history) == .paceChanging, "One jump does not establish a new pace.")
+        precondition(burstDisplay.paceForecastText(for: burstWindow, at: burst.fetchedAt) == "Pace changing")
+        precondition(!PaceForecast.paceChanging.exhausts && burstDisplay.projectedPercentage(.paceChanging) == nil)
+        precondition(burstDisplay.paceForecastChanges(for: burstWindow) == [burst.fetchedAt + QuotaDisplay.maximumAge])
+        for _ in 0..<40 { history.record(burst) }
+        precondition(
+            forecast(burst, history: history) == .paceChanging,
+            "Re-reading the same snapshot adds no evidence.")
+
+        let sustained = reading(125, 64)
+        history.record(sustained)
+        guard case .runsOut(let early) = forecast(sustained, history: history),
+            case .runsOut(let original) = forecast(sustained)
+        else { preconditionFailure("Both methods should predict exhaustion for sustained heavy use.") }
+        let blendedRate = 0.3 * (64.0 / 125) + 0.7 * (9.0 / 5)
+        let expected = sustained.fetchedAt + (36 / blendedRate) * minute
+        let exhaustionAtSustainedPace = sustained.fetchedAt + 20 * minute
+        precondition(abs(early.timeIntervalSince(expected)) < 1 && early < original - 40 * minute)
+        precondition(
+            abs(early.timeIntervalSince(exhaustionAtSustainedPace))
+                < abs(original.timeIntervalSince(exhaustionAtSustainedPace)))
+        let sustainedDisplay = display(sustained, history: history)
+        precondition(
+            sustainedDisplay.paceForecastChanges(for: sustained.windows[0])
+                == [sustained.fetchedAt + QuotaDisplay.maximumAge, early])
+
+        func expectFallback(_ sample: QuotaReading, after intervening: [QuotaReading?] = []) {
+            var trial = history
+            for intermediate in intervening { trial.record(intermediate) }
+            trial.record(sample)
+            precondition(forecast(sample, history: trial) == forecast(sample))
+        }
+        expectFallback(reading(130, 73, resetAt: reset + 30 * minute))
+        expectFallback(reading(130, 73, account: "account-b"))
+        expectFallback(reading(130, 63))
+        expectFallback(reading(138, 73))
+        expectFallback(reading(130, 73), after: [nil])
+        expectFallback(reading(130, 73), after: [QuotaReading(fetchedAt: start + 128 * minute, windows: [])])
+        expectFallback(
+            reading(130, 73),
+            after: [
+                QuotaReading(
+                    fetchedAt: start + 128 * minute,
+                    windows: [sustained.windows[0], reading(128, 45).windows[0]],
+                    resetAccountFingerprint: "account-a")
+            ])
+        expectFallback(
+            reading(130, 73),
+            after: [
+                QuotaReading(
+                    fetchedAt: start + 128 * minute, windows: sustained.windows, resetAccountFingerprint: "account-a",
+                    ordinaryUsageAllowed: false)
+            ])
+
+        let weekly = QuotaWindow(minutes: 10_080, used: 15, resetsAt: start + (10_080 - 2 * 1_440) * minute)
+        let weeklySample = QuotaReading(fetchedAt: sustained.fetchedAt, windows: [weekly, sustained.windows[0]])
+        let combined = display(weeklySample, history: history)
+        precondition(
+            combined.paceForecast(for: weekly, at: weeklySample.fetchedAt)
+                == display(weeklySample).paceForecast(for: weekly, at: weeklySample.fetchedAt),
+            "A window without its own history keeps the full-window estimate.")
+        print("Recent pace replay, stability and history boundary checks passed")
     }
 }

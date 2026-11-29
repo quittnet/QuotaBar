@@ -108,35 +108,152 @@ enum PercentageMode: String, CaseIterable {
     var toggled: Self { self == .remaining ? .used : .remaining }
 }
 
-/// A straight-line projection of when a window reaches 100% at its average pace since the window opened.
-/// It uses only the current reading, so it reflects average use over the window, not the latest burst.
+/// Short-lived quota observations for one provider. A window's reset and duration identify its limit period.
+struct PaceHistory {
+    private struct Period: Hashable {
+        let minutes: Int
+        let reset: Date
+
+        init?(_ window: QuotaWindow) {
+            guard let minutes = window.minutes, minutes > 0, let reset = window.resetsAt else { return nil }
+            self.minutes = minutes
+            self.reset = reset
+        }
+    }
+
+    private struct Sample {
+        let date: Date
+        let used: Double
+    }
+
+    struct RecentPace {
+        let rate: Double
+        let steady: Bool
+    }
+
+    private static let retention: TimeInterval = 30 * 60
+    private static let maximumGap: TimeInterval = 12 * 60
+    private static let minimumInterval: TimeInterval = 5 * 60
+    private static let sampleSpacing: TimeInterval = 30
+    private var samplesByPeriod: [Period: [Sample]] = [:]
+    private var workspaceFingerprint: String?
+    private var accountFingerprint: String?
+
+    mutating func record(_ reading: QuotaReading?) {
+        guard let reading, reading.ordinaryUsageAllowed != false else {
+            self = Self()
+            return
+        }
+        let accountChanged = reading.resetCountOnlyFingerprint.map { $0 != accountFingerprint } ?? false
+        if workspaceFingerprint != reading.resetAccountFingerprint || accountChanged {
+            self = Self()
+        }
+        workspaceFingerprint = reading.resetAccountFingerprint
+        // The account fingerprint is only requested on some Codex refreshes.
+        accountFingerprint = reading.resetCountOnlyFingerprint ?? accountFingerprint
+
+        let date = reading.fetchedAt
+        let cutoff = date - Self.retention
+        var reported: Set<Period> = []
+        var next: [Period: [Sample]] = [:]
+        for window in reading.windows {
+            guard let period = Period(window) else { continue }
+            guard reported.insert(period).inserted else {
+                // Two limits with the same duration and reset date cannot be tracked separately.
+                next.removeValue(forKey: period)
+                continue
+            }
+            guard period.reset > date, period.reset.timeIntervalSince(date) <= Double(period.minutes) * 60,
+                (0...100).contains(window.used)
+            else { continue }
+            let sample = Sample(date: date, used: window.used)
+            var samples = samplesByPeriod[period] ?? []
+            if let last = samples.last {
+                if last.date == date && last.used == window.used {
+                    // A cached report may be delivered repeatedly with the same observation time.
+                    next[period] = samples
+                    continue
+                }
+                if date <= last.date || date.timeIntervalSince(last.date) > Self.maximumGap || window.used < last.used {
+                    samples.removeAll()
+                } else {
+                    samples.removeAll { $0.date < cutoff }
+                    // Keep the latest observation in each bucket, even with repeated manual refreshes.
+                    if Self.bucket(last.date) == Self.bucket(date) { samples.removeLast() }
+                }
+            }
+            samples.append(sample)
+            next[period] = samples
+        }
+        samplesByPeriod = next
+    }
+
+    private static func bucket(_ date: Date) -> Double {
+        floor(date.timeIntervalSinceReferenceDate / sampleSpacing)
+    }
+
+    func recentPace(for window: QuotaWindow, sampledAt date: Date) -> RecentPace? {
+        guard let period = Period(window), let samples = samplesByPeriod[period],
+            let last = samples.last, last.date == date, last.used == window.used,
+            let middle = samples.last(where: { $0.date <= last.date - Self.minimumInterval }),
+            let first = samples.last(where: { $0.date <= middle.date - Self.minimumInterval })
+        else { return nil }
+        let firstInterval = middle.date.timeIntervalSince(first.date)
+        let secondInterval = last.date.timeIntervalSince(middle.date)
+        let firstRate = (middle.used - first.used) / firstInterval
+        let secondRate = (last.used - middle.used) / secondInterval
+        let rate = (last.used - first.used) / (firstInterval + secondInterval)
+        // Allow for whole-percentage reporting and modest variation between the two intervals.
+        let tolerance = max(1 / min(firstInterval, secondInterval), rate * 0.5)
+        return RecentPace(rate: rate, steady: abs(firstRate - secondRate) <= tolerance)
+    }
+}
+
 enum PaceForecast: Equatable {
     case runsOut(Date)
     case mayRunOutNow
+    case paceChanging
     /// The window lasts, with this much of it used when it resets (at most 100).
     case lastsUntilReset(usedAtReset: Double)
 
-    /// Early readings swing widely, so a window must be at least this far along before it gets a forecast.
     /// Whether the limit is projected to run out by its reset.
     var exhausts: Bool {
-        if case .lastsUntilReset(let usedAtReset) = self { return usedAtReset >= 100 }
-        return true
+        switch self {
+        case .runsOut, .mayRunOutNow: return true
+        case .paceChanging: return false
+        case .lastsUntilReset(let usedAtReset): return usedAtReset >= 100
+        }
     }
 
+    // Early readings swing widely, so wait until the window has been open long enough.
     static let minimumElapsedFraction = 0.05
     static let minimumElapsed: TimeInterval = 15 * 60
 
     /// Measures the pace when the reading was sampled, so an older reading doesn't look slower than it was.
-    static func estimate(_ window: QuotaWindow, sampledAt sample: Date, now: Date) -> Self? {
+    static func estimate(
+        _ window: QuotaWindow, sampledAt sample: Date, now: Date, recent: PaceHistory.RecentPace? = nil
+    ) -> Self? {
         guard let minutes = window.minutes, minutes > 0, let reset = window.resetsAt, reset > now, reset > sample,
             window.used.isFinite, window.used > 0, window.used < 100
         else { return nil }
         let length = TimeInterval(minutes) * 60
-        let elapsed = length - reset.timeIntervalSince(sample)
+        let remaining = reset.timeIntervalSince(sample)
+        let elapsed = length - remaining
         // A reset further out than the window's length means the report doesn't match the window. Skip it.
         guard elapsed >= max(minimumElapsed, length * minimumElapsedFraction), elapsed <= length else { return nil }
-        let runOut = sample.addingTimeInterval((100 - window.used) * elapsed / window.used)
-        guard runOut < reset else { return .lastsUntilReset(usedAtReset: min(100, window.used * length / elapsed)) }
+        let average = window.used / elapsed
+        var rate = average
+        if let recent {
+            // Ignore large ratios when the projected difference is only a few percentage points.
+            let diverges =
+                max(average, recent.rate) >= 2 * min(average, recent.rate)
+                && abs(average - recent.rate) * min(remaining, 3_600) >= 3
+            if diverges && !recent.steady { return .paceChanging }
+            // Recent use responds to a sustained change, while the full window tempers ordinary bursts.
+            rate += (recent.rate - average) * 0.7
+        }
+        let runOut = sample.addingTimeInterval((100 - window.used) / rate)
+        guard runOut < reset else { return .lastsUntilReset(usedAtReset: min(100, window.used + rate * remaining)) }
         return runOut > now ? .runsOut(runOut) : .mayRunOutNow
     }
 }
@@ -149,6 +266,8 @@ struct QuotaDisplay {
         locale: Locale = .current
     ) -> String {
         switch forecast {
+        case .paceChanging:
+            return "Pace changing"
         case .lastsUntilReset(let usedAtReset):
             guard usedAtReset < 100 else { return "At this pace, runs out right at reset" }
             // Round once, so the two modes always add up to 100. A partly used window never shows 0% or 100%.
@@ -189,13 +308,14 @@ struct QuotaDisplay {
         guard let reading, !stale, let validUntil, reading.fetchedAt <= date, date < validUntil,
             restrictionMessage == nil, !hasReset(window)
         else { return nil }
-        return PaceForecast.estimate(window, sampledAt: reading.fetchedAt, now: date)
+        return estimatePaceForecast(window, sampledAt: reading.fetchedAt, at: date)
     }
 
     /// Where the bar would stand at the reset, in the same terms as `percentage(for:)`.
-    func projectedPercentage(_ forecast: PaceForecast) -> Double {
+    func projectedPercentage(_ forecast: PaceForecast) -> Double? {
         let used: Double
         switch forecast {
+        case .paceChanging: return nil
         case .lastsUntilReset(let usedAtReset): used = min(100, max(0, usedAtReset))
         case .runsOut, .mayRunOutNow: used = 100
         }
@@ -216,10 +336,15 @@ struct QuotaDisplay {
     func paceForecastChanges(for window: QuotaWindow) -> [Date] {
         guard let reading, let validUntil else { return [] }
         var dates = [validUntil]
-        if case .runsOut(let runOut) = PaceForecast.estimate(window, sampledAt: reading.fetchedAt, now: now) {
+        if case .runsOut(let runOut) = estimatePaceForecast(window, sampledAt: reading.fetchedAt, at: now) {
             dates.append(runOut)
         }
         return dates
+    }
+
+    private func estimatePaceForecast(_ window: QuotaWindow, sampledAt sample: Date, at date: Date) -> PaceForecast? {
+        PaceForecast.estimate(
+            window, sampledAt: sample, now: date, recent: paceHistory.recentPace(for: window, sampledAt: sample))
     }
 
     static func refreshCountdown(_ remaining: TimeInterval) -> String {
@@ -271,6 +396,7 @@ struct QuotaDisplay {
     var menuBarLimits: MenuBarLimits = .fiveHour
     /// Whether the menu bar shows only whole numbers, without names or percent signs.
     var compactLimits = false
+    var paceHistory = PaceHistory()
 
     var windows: [QuotaWindow] {
         (reading?.windows ?? []).sorted { ($0.minutes ?? Int.max) < ($1.minutes ?? Int.max) }

@@ -584,7 +584,7 @@ struct Dashboard: View {
                     Text("Pace Forecast").frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch)
-                .help("Estimate when each limit runs out if you keep using it at your average pace so far.")
+                .help("Estimate when each limit runs out from your recent usage and your pace over the whole window.")
                 .accessibilityIdentifier("settings-pace-forecast")
             }
             settingsChoice("Daily usage", compact: compact) {
@@ -887,14 +887,14 @@ struct Dashboard: View {
                         let remaining = reset.timeIntervalSince(context.date)
                         VStack(alignment: .leading, spacing: 6) {
                             quotaBar(
-                                percentage, projected: forecast.map(display.projectedPercentage), display: display)
+                                percentage, projected: forecast.flatMap(display.projectedPercentage), display: display)
                             limitCaption(
                                 countdown: QuotaDisplay.shortResetCountdown(remaining),
                                 spokenCountdown: QuotaDisplay.resetCountdown(remaining),
-                                forecast: forecast.map {
+                                forecast: forecast,
+                                forecastText: forecast.map {
                                     QuotaDisplay.paceForecastText($0, now: context.date, mode: display.percentageMode)
                                 },
-                                warns: forecast?.exhausts ?? false,
                                 accessibleName: accessibleName)
                         }
                     }
@@ -927,28 +927,32 @@ struct Dashboard: View {
     /// One line under the bar: the countdown, then the forecast at the trailing edge.
     /// The visible text is short; VoiceOver keeps the full sentences.
     private func limitCaption(
-        countdown: String, spokenCountdown: String, forecast: String?, warns: Bool, accessibleName: String
+        countdown: String, spokenCountdown: String, forecast: PaceForecast?, forecastText: String?,
+        accessibleName: String
     ) -> some View {
         let countdownText = Text(countdown)
             .font(.callout).monospacedDigit().foregroundStyle(.secondary)
             .accessibilityLabel(accessibleName + ". " + spokenCountdown)
-        let forecastText = forecast.map { text in
-            Text(QuotaDisplay.shortPaceForecastText(text))
+        let warns = forecast?.exhausts ?? false
+        let paceChanging = forecast == .paceChanging
+        let forecastCaption = forecastText.map { text in
+            let help = paceChanging ? "Recent usage is too uneven to estimate." : text + ". This is an estimate."
+            return Text(QuotaDisplay.shortPaceForecastText(text))
                 .font(.callout.weight(warns ? .medium : .regular)).monospacedDigit()
                 .foregroundStyle(warns ? .primary : .secondary)
-                .help(text + ". This is an estimate.")
-                .accessibilityLabel(accessibleName + ". " + text + ". Estimate.")
+                .help(help)
+                .accessibilityLabel(accessibleName + ". " + text + (paceChanging ? "." : ". Estimate."))
                 .accessibilityIdentifier("pace-forecast")
         }
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 countdownText
                 Spacer(minLength: 0)
-                forecastText
+                forecastCaption
             }
             VStack(alignment: .leading, spacing: 2) {
                 countdownText
-                forecastText
+                forecastCaption
             }
         }
     }
