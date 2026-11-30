@@ -442,6 +442,12 @@ struct ClaudeUsageChecks {
         _ = try ClaudeUsageClient.read(executable: executable, timeout: 2, defaults: defaults)
         let passed = try String(contentsOf: record, encoding: .utf8)
         precondition(passed == custom)
+
+        ClaudeProfile.select(URL(fileURLWithPath: standardDirectory, isDirectory: true), defaults: defaults)
+        _ = try ClaudeUsageClient.read(executable: executable, timeout: 2, defaults: defaults)
+        let pickedStandard = try String(contentsOf: record, encoding: .utf8)
+        precondition(pickedStandard == "<unset>", "Picking ~/.claude passed CLAUDE_CONFIG_DIR=\(pickedStandard).")
+
         ClaudeProfile.select(nil, defaults: defaults)
         let reloaded = UserDefaults(suiteName: suite)!
         precondition(ClaudeProfile.resolve(defaults: reloaded).path == standardDirectory)
