@@ -381,15 +381,16 @@ struct QuotaDisplay {
 
     /// A whole number without the percent sign that never rounds a partly used window to 0 or 100.
     func wholePercentage(for window: QuotaWindow) -> String {
+        if window.used > 0 && window.used < 100 {
+            let used = min(99, max(1, Int(window.used.rounded())))
+            return String(percentageMode == .remaining ? 100 - used : used)
+        }
         let value = percentage(for: window)
         guard value.isFinite, abs(value) < 1e12 else {
             return formattedPercentage(for: window).replacingOccurrences(of: "%", with: "")
         }
-        let partlyUsed = window.used > 0 && window.used < 100
-        var whole = Int(value.rounded())
-        if partlyUsed { whole = min(99, max(1, whole)) }
-        if value > 100 { whole = max(101, whole) }
-        return String(whole)
+        let whole = Int(value.rounded())
+        return String(value > 100 ? max(101, whole) : whole)
     }
 
     func percentage(for window: QuotaWindow) -> Double {

@@ -9,6 +9,8 @@ final class DropdownPanel: NSPanel {
     private let footer: NSHostingView<AnyView>
     private weak var anchor: NSStatusBarButton?
     private var anchorObservers: [NSObjectProtocol] = []
+    private var applicationActivationObserver: NSObjectProtocol?
+    private var activeApplicationPID: pid_t?
     private var fittedScreenSize: NSSize?
     private var globalClick: Any?
     private var localMonitor: Any?
@@ -261,6 +263,11 @@ final class DropdownPanel: NSPanel {
     private func stopTrackingAnchor() {
         for observer in anchorObservers { NotificationCenter.default.removeObserver(observer) }
         anchorObservers.removeAll()
+        if let applicationActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(applicationActivationObserver)
+            self.applicationActivationObserver = nil
+        }
+        activeApplicationPID = nil
         if let globalClick { NSEvent.removeMonitor(globalClick) }
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         globalClick = nil
@@ -275,6 +282,20 @@ final class DropdownPanel: NSPanel {
     }
 
     private func installEventMonitors() {
+        // A nonactivating panel can stay open while two other applications exchange focus.
+        let workspace = NSWorkspace.shared
+        activeApplicationPID = workspace.frontmostApplication?.processIdentifier
+        applicationActivationObserver = workspace.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard let pid = application?.processIdentifier else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.activeApplicationPID != pid else { return }
+                self.activeApplicationPID = pid
+                if pid != ProcessInfo.processInfo.processIdentifier { self.dismiss() }
+            }
+        }
         let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         globalClick = NSEvent.addGlobalMonitorForEvents(matching: buttons) { [weak self] _ in
             MainActor.assumeIsolated {

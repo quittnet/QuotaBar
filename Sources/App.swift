@@ -778,6 +778,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if dropdown.isVisible {
             dropdown.presentPage(makePanel(forPresentation: true))
             dropdown.fitToDashboard()
+            recordCLISetupIfPresented()
         }
         scheduleTimers()
     }
@@ -877,14 +878,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         tick()
         refreshVisibleTokensIfDue()
-        dropdown.presentPage(makePanel(forPresentation: true))
         showDropdown(under: button, fallback: clickAnchor)
     }
 
     private func showDropdown(under button: NSStatusBarButton, fallback: DropdownPanel.AnchorGeometry? = nil) {
+        dropdown.presentPage(makePanel(forPresentation: true))
         dropdown.show(under: button, fallback: fallback)
+        recordCLISetupIfPresented()
         updateLoadingAnimation()
         scheduleTimers()
+    }
+
+    private static let cliSetupPresentedKey = "didPresentCLISetup"
+
+    private func recordCLISetupIfPresented() {
+        guard dropdown.isVisible, dashboard.rootView.page == .usage,
+            dashboard.rootView.summaries.contains(where: \.missingCLI),
+            !defaults.bool(forKey: Self.cliSetupPresentedKey)
+        else { return }
+        defaults.set(true, forKey: Self.cliSetupPresentedKey)
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -1201,12 +1213,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if enabledProviders.contains(source) {
                 updateViews()
-                if state.missingCLI, !defaults.bool(forKey: "didPresentCLISetup"), let button = item?.button {
-                    if !dropdown.isVisible {
-                        dropdown.presentPage(makePanel(forPresentation: true))
-                        showDropdown(under: button)
-                    }
-                    if dropdown.isVisible { defaults.set(true, forKey: "didPresentCLISetup") }
+                if state.missingCLI, let button = item?.button, !dropdown.isVisible,
+                    !defaults.bool(forKey: Self.cliSetupPresentedKey)
+                {
+                    showDropdown(under: button)
                 }
             }
         }

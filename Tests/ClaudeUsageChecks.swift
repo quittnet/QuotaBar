@@ -389,6 +389,7 @@ struct ClaudeUsageChecks {
         ClaudeProfile.select(URL(fileURLWithPath: "/Users/fixture/work-claude", isDirectory: true), defaults: defaults)
         precondition(child([:]) == "/Users/fixture/work-claude")
         ClaudeProfile.select(nil, defaults: defaults)
+        precondition(child(["CLAUDE_CONFIG_DIR": "/Volumes/work/claude"]) == nil)
 
         // A home reached through a link (/tmp is /private/tmp) must match whether or not .claude exists yet.
         let root = URL(fileURLWithPath: "/tmp", isDirectory: true)
@@ -413,13 +414,15 @@ struct ClaudeUsageChecks {
                 }
             }
         }
-        ClaudeProfile.select(nil, defaults: defaults)
+        defaults.removePersistentDomain(forName: suite)
 
         // The real read path omits the variable for the default profile and passes a configured one.
         let record = FileManager.default.temporaryDirectory.appendingPathComponent("claude-env-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: record) }
         let inherited = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]
-        defer { if let inherited { setenv("CLAUDE_CONFIG_DIR", inherited, 1) } }
+        defer {
+            if let inherited { setenv("CLAUDE_CONFIG_DIR", inherited, 1) } else { unsetenv("CLAUDE_CONFIG_DIR") }
+        }
         setenv("QUOTABAR_CLAUDE_TEST_MODE", "success", 1)
         setenv("QUOTABAR_CLAUDE_ENV_RECORD", record.path, 1)
         defer {
@@ -427,19 +430,22 @@ struct ClaudeUsageChecks {
             unsetenv("QUOTABAR_CLAUDE_ENV_RECORD")
         }
         unsetenv("CLAUDE_CONFIG_DIR")
-        let standardDirectory = ClaudeProfile.directory.path
-        precondition(standardDirectory.hasSuffix("/.claude") && ClaudeProfile.childConfigurationDirectory() == nil)
-        _ = try ClaudeUsageClient.read(executable: executable, timeout: 2)
+        let standardDirectory = ClaudeProfile.resolve(defaults: defaults).path
+        precondition(
+            standardDirectory.hasSuffix("/.claude")
+                && ClaudeProfile.childConfigurationDirectory(defaults: defaults) == nil)
+        _ = try ClaudeUsageClient.read(executable: executable, timeout: 2, defaults: defaults)
         let omitted = try String(contentsOf: record, encoding: .utf8)
         precondition(omitted == "<unset>", "Default profile passed CLAUDE_CONFIG_DIR=\(omitted).")
         let custom = FileManager.default.temporaryDirectory.appendingPathComponent("custom-claude").path
         setenv("CLAUDE_CONFIG_DIR", custom, 1)
-        _ = try ClaudeUsageClient.read(executable: executable, timeout: 2)
+        _ = try ClaudeUsageClient.read(executable: executable, timeout: 2, defaults: defaults)
         let passed = try String(contentsOf: record, encoding: .utf8)
         precondition(passed == custom)
-        ClaudeProfile.select(
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude"), defaults: defaults)
-        _ = try ClaudeUsageClient.read(executable: executable, timeout: 2, defaults: defaults)
+        ClaudeProfile.select(nil, defaults: defaults)
+        let reloaded = UserDefaults(suiteName: suite)!
+        precondition(ClaudeProfile.resolve(defaults: reloaded).path == standardDirectory)
+        _ = try ClaudeUsageClient.read(executable: executable, timeout: 2, defaults: reloaded)
         let selectedStandard = try String(contentsOf: record, encoding: .utf8)
         precondition(selectedStandard == "<unset>")
         print("Claude default profile reaches Claude Code without CLAUDE_CONFIG_DIR; custom profiles pass it.")

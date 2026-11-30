@@ -60,7 +60,7 @@ struct Dashboard: View {
             guard tokens.hasRetainedUsage else { return unavailable }
 
             let count = tokens.today.formatted(.number) + (tokens.today == 1 ? " token" : " tokens")
-            let partialSuffix = display.provider == .claude ? " (partial)" : ""
+            let partialSuffix = " (partial)"
             let tokenSummary = count + (tokens.partial ? partialSuffix : "")
             if mode == .tokens { return tokenSummary }
             let today = tokens.spend.today

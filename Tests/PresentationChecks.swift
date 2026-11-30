@@ -178,18 +178,22 @@ enum PresentationChecks {
             reading: nil, now: now, failed: false, refreshing: true, provider: .claude, percentageMode: .used)
         precondition(checking.title == "–%" && checking.accessibilityTitle == "Checking Claude limits")
 
-        for (usedPercent, expectedRemaining, expectedUsed) in [
-            (0.0, "100%", "0%"), (100.0, "0%", "100%"),
-            (0.2, "99.8%", "0.2%"), (99.8, "0.2%", "99.8%"),
-            (0.0001, ">99.99%", "<0.01%"), (99.99999, "<0.01%", ">99.99%"),
-            (Double.leastNonzeroMagnitude, ">99.99%", "<0.01%"), (100.001, "0%", ">100%"),
-            (12.0, "88%", "12%"), (87.8, "12.2%", "87.8%"), (110.0, "0%", "110%"),
+        for (usedPercent, expectedRemaining, expectedUsed, compactRemaining, compactUsed) in [
+            (0.0, "100%", "0%", "100", "0"), (100.0, "0%", "100%", "0", "100"),
+            (0.2, "99.8%", "0.2%", "99", "1"), (99.8, "0.2%", "99.8%", "1", "99"),
+            (0.0001, ">99.99%", "<0.01%", "99", "1"), (99.99999, "<0.01%", ">99.99%", "1", "99"),
+            (Double.leastNonzeroMagnitude, ">99.99%", "<0.01%", "99", "1"), (100.001, "0%", ">100%", "0", "101"),
+            (12.0, "88%", "12%", "88", "12"), (87.8, "12.2%", "87.8%", "12", "88"),
+            (41.5, "58.5%", "41.5%", "58", "42"), (110.0, "0%", "110%", "0", "110"),
         ] {
             let window = QuotaWindow(minutes: nil, used: usedPercent, resetsAt: nil)
             var display = sample([window])
-            precondition(display.title == expectedRemaining)
+            display.compactLimits = true
+            precondition(display.menuBarTitle == compactRemaining && display.title == expectedRemaining)
+            precondition(display.accessibilityTitle.contains(expectedRemaining + " remaining"))
             display.percentageMode = .used
-            precondition(display.title == expectedUsed)
+            precondition(display.menuBarTitle == compactUsed && display.title == expectedUsed)
+            precondition(display.accessibilityTitle.contains(expectedUsed + " used"))
         }
 
         let full = QuotaWindow(minutes: 300, used: 100, resetsAt: nil)

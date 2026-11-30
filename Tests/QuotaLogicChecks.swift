@@ -389,14 +389,21 @@ struct QuotaLogicChecks {
         precondition(row(totals).dailyUsage(mode: .both) == "1 token · Spend unavailable")
         totals.spend.today.add(0.003)
         let amount = totals.spend.today.formattedUSD(historyPartial: false)!
-        precondition(row(totals).dailyUsage(mode: .spend) == amount)
-        precondition(row(totals).dailyUsage(mode: .both) == "1 token · " + amount)
-        precondition(row(totals, provider: .claude).dailyUsage(mode: .spend) == amount + " (partial)")
-        precondition(row(totals, provider: .claude).dailyUsage(mode: .both) == "1 token · " + amount + " (partial)")
-        let incomplete = TokenTotals(allTime: 1, month: 1, week: 1, yesterday: 0, today: 1, partial: true)
-        precondition(row(incomplete).dailyUsage(mode: .tokens) == "1 token")
-        precondition(row(incomplete).dailyUsage(mode: .both) == "1 token · Spend unavailable")
-        precondition(row(incomplete, provider: .claude).dailyUsage(mode: .tokens) == "1 token (partial)")
+        for provider in UsageProvider.allCases {
+            let mixedPrices = row(totals, provider: provider)
+            precondition(mixedPrices.dailyUsage(mode: .tokens) == "1 token")
+            precondition(mixedPrices.dailyUsage(mode: .spend) == amount + " (partial)")
+            precondition(mixedPrices.dailyUsage(mode: .both) == "1 token · " + amount + " (partial)")
+            var history = TokenTotals(allTime: 1, month: 1, week: 1, yesterday: 0, today: 1, partial: true)
+            let incomplete = row(history, provider: provider)
+            precondition(incomplete.dailyUsage(mode: .tokens) == "1 token (partial)")
+            precondition(incomplete.dailyUsage(mode: .spend) == "Spend unavailable")
+            precondition(incomplete.dailyUsage(mode: .both) == "1 token (partial) · Spend unavailable")
+            history.spend.today.add(0.003)
+            let priced = row(history, provider: provider)
+            precondition(priced.dailyUsage(mode: .spend) == amount + " (partial)")
+            precondition(priced.dailyUsage(mode: .both) == "1 token · " + amount + " (partial)")
+        }
         let quiet = TokenTotals(allTime: 12, month: 12, week: 12, yesterday: 12, today: 0, partial: false)
         precondition(row(quiet).dailyUsage(mode: .tokens) == "0 tokens")
         let zero = quiet.spend.today.formattedUSD(historyPartial: false)!
@@ -586,7 +593,7 @@ struct QuotaLogicChecks {
             fatalError("Run authentication checks with check.sh in an isolated home")
         }
         let standard = URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent(".claude")
-        setenv("CLAUDE_CONFIG_DIR", standard.path, 1)
+        let custom = URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent("managed-claude")
         defer {
             if let inherited = environment["CLAUDE_CONFIG_DIR"] {
                 setenv("CLAUDE_CONFIG_DIR", inherited, 1)
@@ -595,16 +602,14 @@ struct QuotaLogicChecks {
             }
         }
 
-        let suite = testPreferencesDomain()
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set("claude", forKey: "providerSelection")
-        let store = UsageResets(file: URL(fileURLWithPath: suite).appendingPathExtension("resets"))
-
-        for selectStandard in [true, false] {
-            ClaudeProfile.select(selectStandard ? nil : standard, defaults: defaults)
-            precondition(
-                ClaudeProfile.childConfigurationDirectory(defaults: defaults) == (selectStandard ? standard.path : nil))
+        for inherited in [standard, custom] {
+            setenv("CLAUDE_CONFIG_DIR", inherited.path, 1)
+            let suite = testPreferencesDomain()
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set("claude", forKey: "providerSelection")
+            let store = UsageResets(file: URL(fileURLWithPath: suite).appendingPathExtension("resets"))
+            precondition(ClaudeProfile.childConfigurationDirectory(defaults: defaults) == inherited.path)
             let reads = OSAllocatedUnfairLock(initialState: 0)
             let releaseFirst = DispatchSemaphore(value: 0)
             let releaseSecond = DispatchSemaphore(value: 0)
@@ -632,15 +637,10 @@ struct QuotaLogicChecks {
             app.networkChanged(available: false)
             app.networkChanged(available: true)
             try await wait { reads.withLock { $0 == 1 } }
-            let oldPath = app.makePanel().claudeProfilePath
-            if selectStandard {
-                app.selectClaudeProfile(standard)
-            } else {
-                app.makePanel().useDefaultClaudeProfile()
-            }
-            precondition(app.makePanel().claudeProfilePath == oldPath && oldPath == standard.path)
-            precondition(
-                ClaudeProfile.childConfigurationDirectory(defaults: defaults) == (selectStandard ? nil : standard.path))
+            precondition(app.makePanel().claudeProfilePath == inherited.path)
+            app.makePanel().useDefaultClaudeProfile()
+            precondition(app.makePanel().claudeProfilePath == standard.path)
+            precondition(ClaudeProfile.childConfigurationDirectory(defaults: defaults) == nil)
             releaseFirst.signal()
             try await wait { reads.withLock { $0 == 2 } }
             precondition(
@@ -649,7 +649,7 @@ struct QuotaLogicChecks {
             try await wait { !app.display.refreshing }
             precondition(app.display.menuBarTitle == "87%")
         }
-        print("Changing Claude authentication at the same folder discarded in-flight reads in both directions.")
+        print("Use Default Folder discarded in-flight reads from both inherited Claude configurations.")
     }
 
     static func checkClaudeConnectionActions() async throws {

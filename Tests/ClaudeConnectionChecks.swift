@@ -906,10 +906,12 @@ struct ClaudeConnectionChecks {
         precondition(
             ClaudeProfile.resolve(defaults: defaults, environment: [:], home: root).lastPathComponent == ".claude")
         precondition(ClaudeProfile.resolve(defaults: defaults, environment: env, home: root).path == dir.path)
-        ClaudeProfile.select(hard, defaults: defaults)
+        defaults.set(hard.path, forKey: "claudeProfileDirectory")
         precondition(ClaudeProfile.resolve(defaults: defaults, environment: env, home: root).path == hard.path)
         ClaudeProfile.select(nil, defaults: defaults)
-        precondition(ClaudeProfile.resolve(defaults: defaults, environment: env, home: root).path == dir.path)
+        precondition(
+            ClaudeProfile.resolve(defaults: defaults, environment: env, home: root).path
+                == root.appendingPathComponent(".claude").path)
 
         try ClaudeConnection.connect(directory: dir, executable: executable)
         let different = #"{"statusLine":{"type":"command","command":"printf changed"},"new":1}"#

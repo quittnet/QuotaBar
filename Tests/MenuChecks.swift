@@ -794,6 +794,7 @@ enum MenuChecks {
                     return
                 case .checkingSettingsDismissal(let originalPanel):
                     precondition(dropdown === originalPanel && host.rootView.page == .settings)
+                    checkApplicationSwitch(in: dropdown, host: host, button: button)
                     button.performClick(nil)
                     precondition(!dropdown.isVisible)
                     button.performClick(nil)
@@ -1387,6 +1388,37 @@ enum MenuChecks {
         content.cacheDisplay(in: content.bounds, to: rep)
         guard let bytes = rep.representation(using: .png, properties: [:]) else { exit(4) }
         do { try bytes.write(to: URL(fileURLWithPath: path)) } catch { exit(5) }
+    }
+
+    @MainActor private static func checkApplicationSwitch(
+        in dropdown: DropdownPanel, host: NSHostingController<Dashboard>, button: NSStatusBarButton
+    ) {
+        let settings = host.rootView
+        let workspace = NSWorkspace.shared
+        func postActivation(_ application: NSRunningApplication) {
+            workspace.notificationCenter.post(
+                name: NSWorkspace.didActivateApplicationNotification, object: workspace,
+                userInfo: [NSWorkspace.applicationUserInfoKey: application])
+        }
+        let current = NSRunningApplication.current
+        let frontmost = workspace.frontmostApplication
+        guard
+            let other = workspace.runningApplications.first(where: {
+                $0.processIdentifier != current.processIdentifier
+                    && $0.processIdentifier != frontmost?.processIdentifier
+            })
+        else { preconditionFailure("The menu check requires a logged-in macOS session.") }
+        if let frontmost { postActivation(frontmost) }
+        precondition(dropdown.isVisible && settings.settingsActionsEnabled())
+        postActivation(other)
+        precondition(!dropdown.isVisible && !settings.settingsActionsEnabled())
+        button.performClick(nil)
+        precondition(dropdown.isVisible && host.rootView.page == .usage)
+        host.rootView.selectPage(.settings)
+        postActivation(current)
+        precondition(dropdown.isVisible && host.rootView.settingsActionsEnabled())
+        settings.selectSettingsTab?(.more)
+        precondition(host.rootView.settingsTab == .dropdown && !settings.settingsActionsEnabled())
     }
 
     @MainActor private static func sendOutsideClick(in app: NSApplication) {

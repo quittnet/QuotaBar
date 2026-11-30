@@ -3,6 +3,8 @@ import Foundation
 
 enum ClaudeProfile {
     private static let key = "claudeProfileDirectory"
+    // An absent preference inherits CLAUDE_CONFIG_DIR. An explicit default follows the user's home.
+    private static let defaultSelection = "~/.claude"
 
     static var directory: URL { resolve() }
 
@@ -108,8 +110,11 @@ enum ClaudeProfile {
         defaults: UserDefaults = .standard, environment: [String: String] = ProcessInfo.processInfo.environment,
         home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> URL {
-        for path in [defaults.string(forKey: key), environment["CLAUDE_CONFIG_DIR"]] {
-            if let path, path.hasPrefix("/") { return URL(fileURLWithPath: path, isDirectory: true) }
+        let preference = defaults.string(forKey: key)
+        if preference != defaultSelection {
+            for path in [preference, environment["CLAUDE_CONFIG_DIR"]] {
+                if let path, path.hasPrefix("/") { return URL(fileURLWithPath: path, isDirectory: true) }
+            }
         }
         return home.appendingPathComponent(".claude", isDirectory: true)
     }
@@ -121,7 +126,9 @@ enum ClaudeProfile {
         defaults: UserDefaults = .standard, environment: [String: String] = ProcessInfo.processInfo.environment,
         home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> String? {
-        guard let preference = defaults.string(forKey: key), preference.hasPrefix("/") else {
+        let preference = defaults.string(forKey: key)
+        if preference == defaultSelection { return nil }
+        guard let preference, preference.hasPrefix("/") else {
             guard let inherited = environment["CLAUDE_CONFIG_DIR"], inherited.hasPrefix("/") else { return nil }
             return inherited
         }
@@ -148,10 +155,6 @@ enum ClaudeProfile {
     }
 
     static func select(_ directory: URL?, defaults: UserDefaults = .standard) {
-        if let directory {
-            defaults.set(directory.path, forKey: key)
-        } else {
-            defaults.removeObject(forKey: key)
-        }
+        defaults.set(directory?.path ?? defaultSelection, forKey: key)
     }
 }
