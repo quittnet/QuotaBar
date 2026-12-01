@@ -257,12 +257,9 @@ struct Dashboard: View {
 
         if missingCLI {
             VStack(alignment: .leading, spacing: 6) {
-                Text(
-                    display.provider == .codex
-                        ? "Choose your installed Codex CLI, or follow the guide to install it and sign in with ChatGPT."
-                        : "Choose your installed Claude Code CLI, or follow the guide to install it and sign in with your Claude subscription."
-                )
-                .fixedSize(horizontal: false, vertical: true)
+                if let failure {
+                    Text(failure).fixedSize(horizontal: false, vertical: true)
+                }
                 Button("Choose Installed CLI…") { chooseCLI(display.provider) }
                 Link(
                     display.provider == .codex ? "Codex CLI installation guide" : "Claude Code installation guide",

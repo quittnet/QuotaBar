@@ -234,6 +234,21 @@ struct ClaudeUsageChecks {
         let cliModule = try script("cli.js", "#!/usr/bin/env node\n")
         let cli = directory.appendingPathComponent(provider)
         try files.createSymbolicLink(at: cli, withDestinationURL: cliModule)
+        let isolatedPaths = ProviderCLIPaths(
+            home: directory, environment: ["PATH": directory.path], systemNodeDirectories: [])
+        for shebang in ["#!/usr/bin/env node", "#!/usr/bin/env -S node --no-warnings"] {
+            try Data((shebang + "\n").utf8).write(to: cliModule)
+            do {
+                _ = try isolatedPaths.childEnvironment(for: cli, named: provider)
+                preconditionFailure("A selected npm CLI needs an executable Node runtime")
+            } catch let error as ProviderCLIPaths.MissingNode {
+                precondition(error.provider == provider)
+            }
+        }
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: cliModule)
+        let shellEnvironment = try isolatedPaths.childEnvironment(for: cli, named: provider)
+        precondition(shellEnvironment["PATH"] == directory.path)
+        try Data("#!/usr/bin/env node\n".utf8).write(to: cliModule)
         _ = try script(
             "node",
             """
@@ -260,6 +275,17 @@ struct ClaudeUsageChecks {
                 ? try QuotaSource.read(executable: executable, timeout: .seconds(2))
                 : try ClaudeUsageClient.read(executable: executable, timeout: 2)
             precondition(reading.windows.first?.used == 37)
+        }
+        // An absolute Node shebang must use that installation even when a different node is on PATH.
+        let missingNode = "/tmp/" + UUID().uuidString + "/node"
+        let brokenCLI = try script("broken", "#!" + missingNode + "\n")
+        do {
+            try read(executable: brokenCLI, path: directory.path)
+            preconditionFailure("A missing Node interpreter must be reported before either provider starts")
+        } catch let error as ProviderCLIPaths.MissingNode {
+            let cliName = provider == "codex" ? "Codex" : "Claude Code"
+            precondition(error.provider == provider && error.localizedDescription.contains(cliName))
+            precondition(error.localizedDescription.contains("Install Node.js"))
         }
         let guiPath = "/usr/bin:/bin:/usr/sbin:/sbin"
         try read(executable: cli, path: guiPath)
@@ -310,7 +336,7 @@ struct ClaudeUsageChecks {
         selectedCheck.waitUntilExit()
         precondition(
             selectedCheck.terminationStatus == 0, "Selected CLI must work through the provider’s normal entry point")
-        let selectedEnv = paths.childEnvironment(
+        let selectedEnv = try paths.childEnvironment(
             for: chosen.resolvingSymlinksInPath(), named: provider, defaults: defaults)
         precondition(selectedEnv["PATH"]?.components(separatedBy: ":").first == chosenBin.path)
         let moved = directory.appendingPathComponent("relocated-" + provider)
@@ -338,7 +364,7 @@ struct ClaudeUsageChecks {
         precondition(paths.executable(named: provider, preferred: [], defaults: defaults) == nil)
         ProviderExecutable.useAutomatic(provider, defaults: defaults)
         precondition(paths.executable(named: provider, preferred: [], defaults: defaults) == nil)
-        let childPath = paths.childEnvironment(for: cli)["PATH"]
+        let childPath = try paths.childEnvironment(for: cli, named: provider)["PATH"]
         precondition(childPath == "\(directory.path):\(guiPath)")
     }
 

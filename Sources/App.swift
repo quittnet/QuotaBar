@@ -276,7 +276,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             summaries: enabledProviders.map { source in
                 let state = state(for: source)
                 return Dashboard.Summary(
-                    display: display(for: source), failure: offline ?? state.failure, missingCLI: state.missingCLI,
+                    display: display(for: source), failure: state.missingCLI ? state.failure : offline ?? state.failure,
+                    missingCLI: state.missingCLI,
                     tokens: currentTokens(state), countingTokens: state.countingTokens)
             }, nextAutoRefresh: nextRefreshDate,
             selectProvider: { owner()?.selectProvider($0) },
@@ -911,7 +912,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let state = state(for: source)
                 if state.refreshing {
                     retryLaunchReadOnFailure.insert(source)
-                } else if state.failure != nil {
+                } else if state.failure != nil && !state.missingCLI {
                     refresh(source: source)
                 }
             }
@@ -1182,7 +1183,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             case .failure(let error):
                 state.missingCLI =
-                    (error as? QuotaError) == .codexNotFound || (error as? ClaudeUsageClient.Failure) == .notInstalled
+                    error is ProviderCLIPaths.MissingNode || (error as? QuotaError) == .codexNotFound
+                    || (error as? ClaudeUsageClient.Failure) == .notInstalled
                 state.failure =
                     (error as? LocalizedError)?.errorDescription
                     ?? "Couldn’t read \(source.name) limits. Try refreshing."
@@ -1195,7 +1197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     resets.clearUnverifiedBalanceNotice(for: nil)
                     transientCodexFailure = false
                 case .codexNotFound?, .quotaUnavailable?: transientCodexFailure = false
-                default: transientCodexFailure = source == .codex
+                default: transientCodexFailure = source == .codex && !state.missingCLI
                 }
                 if !transientCodexFailure {
                     state.consecutiveFailures = 0
@@ -1212,7 +1214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     transientCodexFailure
                     ? [5.0, 15, 30, 60][state.consecutiveFailures - 1] : QuotaDisplay.refreshInterval
                 state.retryAt = quotaNow().addingTimeInterval(delay)
-                if retryOnFailure { refresh(source: source) }
+                if retryOnFailure && !state.missingCLI { refresh(source: source) }
             }
             if enabledProviders.contains(source) {
                 updateViews()

@@ -182,13 +182,14 @@ enum QuotaSource: Sendable {
         let paths = ProviderCLIPaths()
         guard let executable = executable ?? executableURL(paths: paths) else { throw QuotaError.codexNotFound }
 
+        let environment = try paths.childEnvironment(for: executable, named: "codex")
         let input = Pipe()
         let output = Pipe()
         let process: ProviderProcess
         do {
             process = try ProviderProcess(
                 executable: executable, arguments: ["app-server", "--listen", "stdio://"],
-                environment: paths.childEnvironment(for: executable, named: "codex"),
+                environment: environment,
                 directory: FileManager.default.homeDirectoryForCurrentUser,
                 input: input, output: output)
         } catch { throw QuotaError.launchFailed }
@@ -239,23 +240,34 @@ enum QuotaSource: Sendable {
 }
 
 struct ProviderCLIPaths {
-    private static let systemPath = "/usr/bin:/bin:/usr/sbin:/sbin"
-    private static let systemNodeDirectories = ["/opt/homebrew/bin", "/usr/local/bin"].map {
-        URL(fileURLWithPath: $0, isDirectory: true)
+    struct MissingNode: LocalizedError {
+        let provider: String
+
+        var errorDescription: String? {
+            let cli = provider == "codex" ? "Codex" : "Claude Code"
+            return "The selected \(cli) CLI requires Node.js. Install Node.js for this CLI, then click Refresh."
+        }
     }
 
+    private static let systemPath = "/usr/bin:/bin:/usr/sbin:/sbin"
     let home: URL
     private let environment: [String: String]
     private let pathDirectories: [URL]
+    private let systemNodeDirectories: [URL]
 
     init(
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        systemNodeDirectories: [URL] = [
+            URL(fileURLWithPath: "/opt/homebrew/bin"), URL(fileURLWithPath: "/usr/local/bin"),
+        ]
     ) {
         self.home = home
         self.environment = environment
-        pathDirectories = (environment["PATH"] ?? Self.systemPath).split(separator: ":")
-            .filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: String($0), isDirectory: true) }
+        self.systemNodeDirectories = systemNodeDirectories
+        let entries = (environment["PATH"] ?? "").split(separator: ":").filter { $0.hasPrefix("/") }
+        pathDirectories = (entries.isEmpty ? Self.systemPath.split(separator: ":") : entries)
+            .map { URL(fileURLWithPath: String($0), isDirectory: true) }
     }
 
     func executable(named name: String, preferred: [URL], defaults: UserDefaults = .standard) -> URL? {
@@ -273,30 +285,47 @@ struct ProviderCLIPaths {
             ?? signed(in: pathDirectories) ?? signed(in: localDirectories) ?? signed(in: nvmDirectories)
     }
 
-    func childEnvironment(for executable: URL, named name: String? = nil, defaults: UserDefaults = .standard)
+    func childEnvironment(for executable: URL, named name: String, defaults: UserDefaults = .standard) throws
         -> [String: String]
     {
         var result = environment
         var directories = pathDirectories.map(\.path)
-        if directories.isEmpty { directories = Self.systemPath.components(separatedBy: ":") }
-        if Self.isScript(executable) {
+        if let shebang = Self.shebang(executable) {
             let sibling = executable.deletingLastPathComponent()
-            let selectedBin = name.flatMap {
-                ProviderExecutable.installationDirectory(for: executable, name: $0, defaults: defaults)
+            let selectedBin = ProviderExecutable.installationDirectory(for: executable, name: name, defaults: defaults)
+            let interpreter = Self.nodeInterpreter(shebang)
+            if let interpreter, interpreter.hasPrefix("/"),
+                !Self.isExecutable(URL(fileURLWithPath: String(interpreter)))
+            {
+                throw MissingNode(provider: name)
             }
             if let nodeDirectory = Self.nodeDirectory(in: [selectedBin, sibling].compactMap { $0 }) {
                 // npm shims should use the runtime from the selected installation when it has one.
                 directories.removeAll { $0 == nodeDirectory }
                 directories.insert(nodeDirectory, at: 0)
-            } else if Self.nodeDirectory(in: pathDirectories) == nil,
-                let nodeDirectory = Self.nodeDirectory(in: Self.systemNodeDirectories + localDirectories)
+            } else if Self.nodeDirectory(in: pathDirectories) == nil {
+                if let nodeDirectory = Self.nodeDirectory(in: systemNodeDirectories + localDirectories)
                     ?? Self.nodeDirectory(in: nvmDirectories)
-            {
-                directories.append(nodeDirectory)
+                {
+                    directories.append(nodeDirectory)
+                } else if interpreter == "node" {
+                    throw MissingNode(provider: name)
+                }
             }
         }
         result["PATH"] = directories.joined(separator: ":")
         return result
+    }
+
+    private static func nodeInterpreter(_ shebang: [Substring]) -> Substring? {
+        var words = shebang[...]
+        if words.first == "/usr/bin/env" {
+            words = words.dropFirst()
+            if words.first == "-S" { words = words.dropFirst() }
+            if words.first == "node" { return words.first }
+        }
+        guard let path = words.first, path.hasPrefix("/"), path.hasSuffix("/node") else { return nil }
+        return path
     }
 
     private var localDirectories: [URL] {
@@ -328,23 +357,24 @@ struct ProviderCLIPaths {
         }?.path
     }
 
-    private static func isScript(_ executable: URL) -> Bool {
+    private static func shebang(_ executable: URL) -> [Substring]? {
+        // npm places symlinks in bin. Inspect the first line without running the target or reading the whole file.
         var info = stat()
-        guard stat(executable.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return false }
-        // npm places symlinks in bin; inspect the target without running it or reading the whole file.
+        guard stat(executable.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
         let descriptor = open(executable.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard descriptor >= 0 else { return false }
+        guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
-        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return false }
-        var signature: [UInt8] = [0, 0]
-        let count = signature.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
-        return count == signature.count && signature == [0x23, 0x21]
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        let count = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+        guard count >= 2, buffer[0] == 0x23, buffer[1] == 0x21 else { return nil }
+        let line = buffer[2..<count].prefix { $0 != 0x0A }
+        return String(decoding: line, as: UTF8.self).split(whereSeparator: \.isWhitespace)
     }
 
     private static func isExecutable(_ file: URL) -> Bool {
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory) && !isDirectory.boolValue
-            && FileManager.default.isExecutableFile(atPath: file.path)
+        var info = stat()
+        return stat(file.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG && access(file.path, X_OK) == 0
     }
 }
 
@@ -373,7 +403,7 @@ enum QuotaError: LocalizedError, Equatable {
         case .subscriptionRequired(let account):
             "Codex is using \(account.name). Sign in with ChatGPT to see subscription limits."
         case .codexNotFound:
-            "Choose your installed Codex CLI or install it and sign in."
+            "Choose your installed Codex CLI, or follow the guide to install it and sign in with ChatGPT."
         case .launchFailed:
             "The Codex app server could not start."
         case .transportFailed:

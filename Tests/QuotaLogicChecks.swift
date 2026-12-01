@@ -16,6 +16,7 @@ struct QuotaLogicChecks {
         checkDailyUsageSetting()
         try await checkCLIChoiceOrdering()
         try await checkTransientRetryAfterPermanentFailure()
+        try await checkNodeSetupFailure()
         try await checkSharedRefreshCountdown()
         try await checkStaleWindowReset()
         try await checkVisibleHistoryReaders()
@@ -188,6 +189,33 @@ struct QuotaLogicChecks {
             precondition(app.nextRefreshDate == next, "Unexpected retry deadline after \(attempt.error)")
             now = next
         }
+    }
+
+    static func checkNodeSetupFailure() async throws {
+        let suite = testPreferencesDomain()
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("both", forKey: "providerSelection")
+        let now = Date()
+        let app = AppDelegate(
+            resetStore: UsageResets(file: URL(fileURLWithPath: suite + ".reset")), defaults: defaults,
+            monitorNetwork: false, quotaNow: { now },
+            readCodex: { _ in throw ProviderCLIPaths.MissingNode(provider: "codex") },
+            readClaude: { throw ProviderCLIPaths.MissingNode(provider: "claude") },
+            readClaudeConnectionStatus: { (.notConfigured, false) })
+        app.networkChanged(available: false)
+        app.networkChanged(available: true)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        while app.makePanel().summaries.contains(where: { $0.display.refreshing }) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let summaries = app.makePanel().summaries
+        precondition(summaries.count == 2 && summaries.allSatisfy(\.missingCLI))
+        for summary in summaries {
+            precondition(summary.failure?.contains(summary.display.provider.name) == true)
+            precondition(summary.failure?.contains("Install Node.js") == true)
+        }
+        precondition(app.nextRefreshDate == now.addingTimeInterval(QuotaDisplay.refreshInterval))
     }
 
     static func checkSharedRefreshCountdown() async throws {

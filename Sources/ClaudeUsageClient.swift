@@ -8,7 +8,8 @@ enum ClaudeUsageClient {
         var errorDescription: String? {
             switch self {
             case .notInstalled:
-                return "Choose your installed Claude Code CLI or install it and sign in."
+                return "Choose your installed Claude Code CLI, or follow the guide to install it "
+                    + "and sign in with your Claude subscription."
             case .unsupported:
                 return "Update Claude Code to enable automatic subscription limit checks."
             case .accountUnavailable:
@@ -30,6 +31,7 @@ enum ClaudeUsageClient {
         guard let executable = executable ?? executableURL(paths: paths, defaults: defaults) else {
             throw Failure.notInstalled
         }
+        var environment = try paths.childEnvironment(for: executable, named: "claude", defaults: defaults)
         let input = Pipe()
         let output = Pipe()
         let diagnostics = Pipe()
@@ -38,7 +40,6 @@ enum ClaudeUsageClient {
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: directory) }
-        var environment = paths.childEnvironment(for: executable, named: "claude", defaults: defaults)
         environment["CLAUDE_CONFIG_DIR"] = ClaudeProfile.childConfigurationDirectory(defaults: defaults)
         let arguments = [
             "-p", "--safe-mode", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
