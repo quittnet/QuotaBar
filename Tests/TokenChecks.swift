@@ -908,10 +908,10 @@ struct TokenChecks {
         let retained = try reader().read(now: now)
         precondition(retained == explicitPrice && bytes == 0)
 
-        // Simulate a stale SQLite price table with the same source fingerprint.
-        try write([second], to: log)
+        // Price revision 2 stored this model's token count without a price.
+        try write([native("mini", model: "gpt-5.1-codex-mini")], to: log)
         let before = try restarted.read(now: now)
-        amount(before.spend.allTime, usd)
+        amount(before.spend.allTime, 0.00036)
         let db = CodexHistoryCache(
             url: cache.appendingPathExtension("sqlite"), home: root.standardizedFileURL.path,
             maximumBytes: 128 * 1024 * 1024)!
@@ -922,7 +922,11 @@ struct TokenChecks {
             cachedPath = path
             var entry = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
             var file = entry["file"] as! [String: Any]
-            file["priceRevision"] = TokenPricing.revision - 1
+            file["priceRevision"] = 2
+            var events = file["events"] as! [[String: Any]]
+            events[0].removeValue(forKey: "usd")
+            events[0].removeValue(forKey: "copiedUSD")
+            file["events"] = events
             entry["file"] = file
             stale = try! JSONSerialization.data(withJSONObject: entry)
         }

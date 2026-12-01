@@ -28,6 +28,11 @@ enum TokenPricingChecks {
         precondition(TokenPricing.isKnownCodexModel(snapshot) && close(gpt54(snapshot), 0.04))
         precondition(gpt54(snapshot, input: 272_001) == gpt54("gpt-5.4", input: 272_001))
         precondition(gpt54(snapshot, writes: 1) == nil && gpt54("gpt-5.4-2099-03-05") == nil)
+        let codexMini = "gpt-5.1-codex-mini"
+        let longMini = TokenPricing.codex(
+            model: codexMini, input: 300_000, cached: 100_000, output: 1_000, total: 301_000)
+        let miniWrite = TokenPricing.codex(model: codexMini, input: 10, cached: 0, cacheWrite: 1, output: 0, total: 10)
+        precondition(close(longMini, 0.0545) && miniWrite == nil)
         precondition(TokenPricing.codex(model: "custom", input: 2, cached: 0, output: 1, total: 3) == nil)
         precondition(TokenPricing.codex(model: "gpt-5", input: 10, cached: nil, output: 1, total: 11) == nil)
         precondition(TokenPricing.codex(model: "gpt-5", input: .max, cached: 0, output: 1, total: .max) == nil)

@@ -115,7 +115,8 @@ enum TokenPricing {
         case "gpt-5.2", "gpt-5.2-codex", "gpt-5.3-codex": return (Rates(1.75, 0.175, 14), false)
         case "gpt-5", "gpt-5.1", "gpt-5-codex", "gpt-5.1-codex", "gpt-5.1-codex-max":
             return (Rates(1.25, 0.125, 10), false)
-        case "gpt-5-mini": return (Rates(0.25, 0.025, 2), false)
+        // https://developers.openai.com/api/docs/models/gpt-5.1-codex-mini
+        case "gpt-5-mini", "gpt-5.1-codex-mini": return (Rates(0.25, 0.025, 2), false)
         case "gpt-5-nano": return (Rates(0.05, 0.005, 0.4), false)
         default: return nil
         }
