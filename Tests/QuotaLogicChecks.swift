@@ -15,6 +15,7 @@ struct QuotaLogicChecks {
         checkTokenSpendSetting()
         checkDailyUsageSetting()
         try await checkCLIChoiceOrdering()
+        try await checkTransientRetryAfterPermanentFailure()
         try await checkSharedRefreshCountdown()
         try await checkStaleWindowReset()
         try await checkVisibleHistoryReaders()
@@ -156,6 +157,37 @@ struct QuotaLogicChecks {
             precondition(retry.nextRefreshDate == now.addingTimeInterval(5))
         }
         print("Automatic detection and the latest file choice take precedence for each provider independently.")
+    }
+
+    static func checkTransientRetryAfterPermanentFailure() async throws {
+        let suite = testPreferencesDomain()
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("codex", forKey: "providerSelection")
+        var now = Date()
+        let failure = OSAllocatedUnfairLock(initialState: QuotaError.timedOut)
+        let app = AppDelegate(
+            resetStore: UsageResets(file: URL(fileURLWithPath: suite + ".reset")), defaults: defaults,
+            monitorNetwork: false, quotaNow: { now }, readCodex: { _ in throw failure.withLock { $0 } })
+        app.networkChanged(available: false)
+        app.networkChanged(available: true)
+        let attempts: [(error: QuotaError, delay: TimeInterval)] = [
+            (.timedOut, 5), (.transportFailed, 15), (.signInRequired, QuotaDisplay.refreshInterval),
+            (.codexNotFound, QuotaDisplay.refreshInterval), (.timedOut, 5), (.transportFailed, 15),
+        ]
+        for (index, attempt) in attempts.enumerated() {
+            if index > 0 {
+                failure.withLock { $0 = attempt.error }
+                app.tick()
+            }
+            let timeout = ContinuousClock.now.advanced(by: .seconds(4))
+            while app.display.refreshing && ContinuousClock.now < timeout {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let next = now.addingTimeInterval(attempt.delay)
+            precondition(app.nextRefreshDate == next, "Unexpected retry deadline after \(attempt.error)")
+            now = next
+        }
     }
 
     static func checkSharedRefreshCountdown() async throws {

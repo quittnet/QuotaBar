@@ -1197,13 +1197,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .codexNotFound?, .quotaUnavailable?: transientCodexFailure = false
                 default: transientCodexFailure = source == .codex
                 }
+                if !transientCodexFailure {
+                    state.consecutiveFailures = 0
+                } else if !checkingResetBalance {
+                    state.consecutiveFailures = min(state.consecutiveFailures + 1, 4)
+                }
                 if checkingResetBalance {
                     if transientCodexFailure, let reading = state.reading {
                         state.balancePoll = resets.nextBalancePoll(for: reading, at: quotaNow())
                     }
                     break
                 }
-                state.consecutiveFailures = min(state.consecutiveFailures + 1, 4)
                 let delay =
                     transientCodexFailure
                     ? [5.0, 15, 30, 60][state.consecutiveFailures - 1] : QuotaDisplay.refreshInterval
