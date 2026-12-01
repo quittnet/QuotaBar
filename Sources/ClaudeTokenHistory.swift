@@ -23,7 +23,7 @@ final class ClaudeTokenHistory {
     private var cacheLocations: [URL]
     private let didReadBytes: ((Int) -> Void)?
     private var index: ClaudeHistoryIndex?
-    // After a transient disk failure the reader counts in memory until this time, then retries the cache.
+    // After a transient disk failure the reader uses a temporary index until this time, then retries the cache.
     private var diskRetryAt: Date?
     private static let diskRetryInterval: TimeInterval = 15 * 60
 
@@ -68,12 +68,18 @@ final class ClaudeTokenHistory {
             } catch {
                 guard url != nil, index == nil || error is ClaudeHistoryIndex.Failure else { throw error }
                 index = nil
-                if let failure = error as? ClaudeHistoryIndex.Failure, failure.isTransient {
-                    // Keep this location. Count in memory for now and try the disk cache again later.
-                    diskRetryAt = now.addingTimeInterval(Self.diskRetryInterval)
-                    continue
+                let retry: Bool
+                if let failure = error as? ClaudeHistoryIndex.Failure {
+                    retry = failure.isTransient
+                } else {
+                    // Failure to inspect or create the path can clear when disk space or access returns.
+                    retry = !(error is PrivateFile.UnsafeDatabasePath)
                 }
-                cacheLocations.removeFirst()
+                if retry {
+                    diskRetryAt = now.addingTimeInterval(Self.diskRetryInterval)
+                } else {
+                    cacheLocations.removeFirst()
+                }
             }
         }
     }

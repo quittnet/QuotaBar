@@ -160,6 +160,7 @@ struct ClaudeTokenChecks {
         try expect(history, now: now, all: 8, month: 8, week: 8, today: 8)
         try checkCacheRecovery(home: home, calendar: calendar, now: now)
         try checkTransientCacheFailure(home: home, calendar: calendar, now: now)
+        try checkCachePathRecovery(home: home, calendar: calendar, now: now)
         try checkLockedCache(home: home, calendar: calendar, now: now)
         try checkLinkedProjects(home: home.appendingPathComponent("linked-projects"), calendar: calendar, now: now)
         try checkSpend(home: home.appendingPathComponent("spend"), calendar: calendar, now: now)
@@ -616,6 +617,39 @@ struct ClaudeTokenChecks {
         }
         var info = stat()
         precondition(stat(rebuilt.path, &info) == 0 && info.st_mode & 0o777 == 0o600)
+    }
+
+    private static func checkCachePathRecovery(home: URL, calendar: Calendar, now: Date) throws {
+        let fm = FileManager.default
+        let ancestor = home.appendingPathComponent("cache-volume")
+        let cache = ancestor.appendingPathComponent("private/history.sqlite")
+        var bytesRead = 0
+        func reader() -> ClaudeTokenHistory {
+            ClaudeTokenHistory(home: home, cacheURL: cache, calendar: calendar, didReadBytes: { bytesRead += $0 })
+        }
+
+        // A file in the way of a cache directory makes path lookup fail even when running as root.
+        try Data().write(to: ancestor)
+        let current = reader()
+        try expect(current, now: now, all: 8, month: 8, week: 8, today: 8)
+        precondition(bytesRead > 0)
+        try fm.removeItem(at: ancestor)
+        bytesRead = 0
+        try expect(current, now: now.addingTimeInterval(60), all: 8, month: 8, week: 8, today: 8)
+        precondition(bytesRead == 0 && !fm.fileExists(atPath: cache.path))
+        let later = now.addingTimeInterval(16 * 60)
+        try expect(current, now: later, all: 8, month: 8, week: 8, today: 8)
+        precondition(fm.fileExists(atPath: cache.path) && bytesRead > 0)
+        bytesRead = 0
+        try expect(reader(), now: later, all: 8, month: 8, week: 8, today: 8)
+        precondition(bytesRead == 0, "The original cache path must serve a warm restart after recovery")
+
+        // A database symlink must use the rebuild location immediately.
+        let link = ancestor.appendingPathComponent("linked.sqlite")
+        try fm.createSymbolicLink(at: link, withDestinationURL: cache)
+        let linked = ClaudeTokenHistory(home: home, cacheURL: link, calendar: calendar)
+        try expect(linked, now: later, all: 8, month: 8, week: 8, today: 8)
+        precondition(fm.fileExists(atPath: link.appendingPathExtension("rebuilt").path))
     }
 
     private static func expect(
