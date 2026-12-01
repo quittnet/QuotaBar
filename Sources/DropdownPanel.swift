@@ -276,17 +276,22 @@ final class DropdownPanel: NSPanel {
 
     private func installEventMonitors() {
         let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        globalClick = NSEvent.addGlobalMonitorForEvents(matching: buttons) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, let button = self.anchor, let window = button.window else { return }
-                let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
-                if !rect.contains(NSEvent.mouseLocation) { self.dismiss() }
-            }
+        globalClick = NSEvent.addGlobalMonitorForEvents(matching: buttons) { [weak self] event in
+            MainActor.assumeIsolated { self?.handleGlobalClick(event) }
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: buttons.union(.keyDown)) { [weak self] event in
             let consumed = MainActor.assumeIsolated { self?.handleLocalEvent(event) ?? false }
             return consumed ? nil : event
         }
+    }
+
+    func handleGlobalClick(_ event: NSEvent) {
+        guard let button = anchor, let window = button.window else { return }
+        let location = event.locationInWindow
+        // Windowless events already use AppKit screen coordinates.
+        let screenPoint = event.window?.convertPoint(toScreen: location) ?? location
+        let buttonRect = window.convertToScreen(button.convert(button.bounds, to: nil))
+        if !buttonRect.contains(screenPoint) { dismiss() }
     }
 
     private func handleLocalEvent(_ event: NSEvent) -> Bool {

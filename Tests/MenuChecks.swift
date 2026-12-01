@@ -307,7 +307,7 @@ enum MenuChecks {
                     {
                         capture(content, at: path)
                     }
-                    sendOutsideClick(in: app)
+                    checkGlobalClicks(on: button, dropdown: controller.dropdown)
                     precondition(!controller.dropdown.isVisible && !controller.dashboard.rootView.isPresented)
                     postCombinedClick(.claude, button: button, app: app)
                     step = .checkingReopenedDetails(.codex, afterBadgeDismissal: false)
@@ -1391,6 +1391,29 @@ enum MenuChecks {
         content.cacheDisplay(in: content.bounds, to: rep)
         guard let bytes = rep.representation(using: .png, properties: [:]) else { exit(4) }
         do { try bytes.write(to: URL(fileURLWithPath: path)) } catch { exit(5) }
+    }
+
+    @MainActor private static func checkGlobalClicks(on button: NSStatusBarButton, dropdown: DropdownPanel) {
+        guard let window = button.window else { preconditionFailure("The status button is detached.") }
+        let center = NSPoint(x: button.bounds.midX, y: button.bounds.midY)
+        let windowPoint = button.convert(center, to: nil)
+        let screenPoint = window.convertPoint(toScreen: windowPoint)
+        let outside = NSPoint(x: screenPoint.x, y: screenPoint.y - button.bounds.height)
+
+        // Deliver recorded mouse-downs without moving the live pointer between them.
+        let clicks: [(NSPoint, NSWindow?, Bool)] = [
+            (windowPoint, window, true), (screenPoint, nil, true), (outside, nil, false),
+        ]
+        for (point, sourceWindow, staysOpen) in clicks {
+            guard
+                let event = NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sourceWindow?.windowNumber ?? 0,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1), event.window === sourceWindow
+            else { preconditionFailure("Could not create the global click fixture.") }
+            dropdown.handleGlobalClick(event)
+            precondition(dropdown.isVisible == staysOpen, "Dismissal must use the recorded click location.")
+        }
     }
 
     @MainActor private static func sendOutsideClick(in app: NSApplication) {
