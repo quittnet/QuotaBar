@@ -21,7 +21,8 @@ enum TokenPricingChecks {
         precondition(close(solOutput, 3))
         let solInput = TokenPricing.codex(
             model: "gpt-5.6-sol", input: 100_000, cached: 20_000, cacheWrite: 30_000, output: 0, total: 100_000)
-        precondition(close(solInput, (50_000 * 5 + 20_000 * 0.5 + 30_000 * 6.25) / 1e6))
+        let solCache = 20_000 * 0.5 + 30_000 * 6.25
+        precondition(close(solInput, (50_000 * 5.0 + solCache) / 1e6))
         func gpt54(_ id: String, input: Int64 = 10_000, writes: Int64 = 0) -> Double? {
             TokenPricing.codex(
                 model: id, input: input, cached: 0, cacheWrite: writes, output: 1_000, total: input + 1_000)
