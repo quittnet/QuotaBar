@@ -213,7 +213,7 @@ class PackageChecks(unittest.TestCase):
                 previous, = output.glob("QuotaBar-previous.*/QuotaBar.app/payload")
                 self.assertEqual(previous.read_text(), "original" if stop_after_swap else "replacement")
 
-    def test_bundle_replacement_on_volume_without_atomic_exchange(self):
+    def test_unsupported_exchange_keeps_launch_path_and_allows_a_fresh_output(self):
         publish = runpy.run_path(str(REPO / "Helpers/PublishArchives.py"))["publish"]
         stage = self.root / "staged build"
         destination = self.output / "QuotaBar.app"
@@ -221,11 +221,24 @@ class PackageChecks(unittest.TestCase):
             app.mkdir(parents=True)
             (app / "payload").write_text(data)
         unavailable = mock.Mock(side_effect=OSError(errno.ENOTSUP, "unsupported"))
+        real_rename = os.rename
+
+        def interrupt_if_displaced(source, target):
+            real_rename(source, target)
+            if source == destination:
+                raise SystemExit("publisher killed after moving the installed app")
+
         with mock.patch.dict(publish.__globals__, swap_bundle=unavailable):
-            publish("bundle", self.output, stage)
-        self.assertEqual((destination / "payload").read_text(), "replacement")
-        previous, = self.output.glob("QuotaBar-previous.*/QuotaBar.app/payload")
-        self.assertEqual(previous.read_text(), "original")
+            with mock.patch.object(os, "rename", side_effect=interrupt_if_displaced):
+                with self.assertRaisesRegex(OSError, "new output directory"):
+                    publish("bundle", self.output, stage)
+            self.assertEqual((destination / "payload").read_text(), "original")
+            self.assertEqual(list(self.output.iterdir()), [destination])
+            fresh = self.root / "fresh output"
+            fresh.mkdir()
+            publish("bundle", fresh, stage)
+        self.assertEqual((fresh / destination.name / "payload").read_text(), "replacement")
+        self.assertEqual((destination / "payload").read_text(), "original")
 
     def test_failure_installing_second_archive_restores_first(self):
         publish = runpy.run_path(str(REPO / "Helpers/PublishArchives.py"))["publish"]

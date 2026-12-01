@@ -111,15 +111,10 @@ def install_bundle(output, stage):
                 swap_bundle(previous, destination)
             except OSError as error:
                 os.rename(previous, staged)
-                if error.errno != errno.ENOTSUP:
-                    raise
-                # Volumes without atomic exchange still support the original rename/rollback.
-                os.rename(destination, previous)
-                try:
-                    os.rename(staged, destination)
-                except OSError:
-                    os.rename(previous, destination)
-                    raise
+                if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
+                    raise OSError(error.errno, "This volume cannot atomically replace the installed app. "
+                                  "Run ./build.sh with a new output directory", destination) from error
+                raise
         except OSError:
             if not os.path.lexists(previous):
                 previous.parent.rmdir()
