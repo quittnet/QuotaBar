@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var showsPaceForecast: Bool
     private var dailyUsageMode: DailyUsageMode
     private var updaterObservation: AnyCancellable?
+    private var menuBarAppearanceObservation: NSKeyValueObservation?
     private var badges: MenuBarBadges?
     private var loadingBadgeFrames: [Int: MenuBarBadges] = [:]
     private var lastStatusClickTime: TimeInterval?
@@ -172,6 +173,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.autosaveName = "QuotaBarPercentage"
         if let button = item.button {
+            menuBarAppearanceObservation = button.observe(\.effectiveAppearance) { [weak self] button, _ in
+                MainActor.assumeIsolated { self?.renderMenuBar(button) }
+            }
             button.target = self
             button.action = #selector(togglePanel(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -209,6 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        menuBarAppearanceObservation = nil
         modeFeedbackTimer?.invalidate()
         loadingTimer?.invalidate()
         networkMonitor?.stop()
@@ -758,7 +763,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !menuLayout.showsLogos {
                 // Without a logo, the provider's color identifies the percentage.
                 title = MenuBarBadges.label(
-                    text, font: font, color: provider.menuBarColor, loadingPhase: phase)
+                    text, font: font, color: provider.menuBarColor(in: button.effectiveAppearance), loadingPhase: phase)
             } else {
                 title =
                     text == MenuBarBadges.loadingDots

@@ -611,6 +611,7 @@ enum MenuChecks {
                     let view = controller.dashboard.rootView
                     guard !view.display.refreshing, !view.countingTokens else { return }
                     precondition(view.display.windows.count == 2 && button.title == "84%")
+                    checkMenuBarContrast(controller, button: button)
                     precondition(view.display.windows.first { $0.minutes == 10_080 }?.remaining == 52)
                     precondition(button.accessibilityLabel()?.contains("Claude · 5-hour limit, 84%") == true)
                     checkContentFits(controller.dashboard, in: controller.dropdown)
@@ -1179,6 +1180,58 @@ enum MenuChecks {
         button.performClick(nil)
         precondition(!controller.dropdown.isVisible && controller.provider == .codex)
         print("Provider choices persisted, selected only the enabled account, and restored both menu readings.")
+    }
+
+    @MainActor private static func checkMenuBarContrast(_ controller: AppDelegate, button: NSStatusBarButton) {
+        let originalAppearance = button.appearance
+        let originalLayout = controller.menuLayout
+        defer {
+            button.appearance = originalAppearance
+            controller.dashboard.rootView.selectLayout(originalLayout)
+        }
+        precondition(controller.provider == .claude)
+        func linear(_ channel: CGFloat) -> CGFloat {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        func claudeInk(in image: NSImage) -> NSColor {
+            guard !image.isTemplate, let data = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data)
+            else { preconditionFailure("Expected colored menu-bar badges.") }
+            // Claude is always the rightmost reading. Skip transparent padding and faint antialiased edges.
+            for x in (0..<bitmap.pixelsWide).reversed() {
+                for y in 0..<bitmap.pixelsHigh {
+                    if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.65 {
+                        return color
+                    }
+                }
+            }
+            preconditionFailure("Missing Claude text in the combined badge image.")
+        }
+
+        let appearances: [(NSAppearance.Name, CGFloat, CGFloat)] = [
+            (.aqua, 0xcc / 255.0, 4.5), (.darkAqua, 0x44 / 255.0, 4.5),
+            (.accessibilityHighContrastAqua, 0xcc / 255.0, 7), (.accessibilityHighContrastDarkAqua, 0x44 / 255.0, 7),
+        ]
+        for layout in [MenuBarLayout.percentage, .bothPercentage] {
+            controller.dashboard.rootView.selectLayout(layout)
+            for (name, background, minimum) in appearances {
+                button.appearance = NSAppearance(named: name)!
+                let ink: NSColor
+                if layout.showsBoth {
+                    ink = claudeInk(in: button.image!)
+                } else {
+                    let title = button.attributedTitle
+                    let color = title.attribute(.foregroundColor, at: 0, effectiveRange: nil) as! NSColor
+                    ink = color.usingColorSpace(.sRGB)!
+                    precondition(ink.alphaComponent == 1)
+                }
+                precondition(ink.redComponent > ink.greenComponent && ink.greenComponent > ink.blueComponent)
+                let text = 0.2126 * linear(ink.redComponent) + 0.7152 * linear(ink.greenComponent)
+                    + 0.0722 * linear(ink.blueComponent)
+                let bar = linear(background)
+                let contrast = (max(text, bar) + 0.05) / (min(text, bar) + 0.05)
+                precondition(contrast >= minimum, "Claude text contrast was \(contrast) in \(layout) under \(name).")
+            }
+        }
     }
 
     @MainActor private static func checkSingleProviderReopen(
