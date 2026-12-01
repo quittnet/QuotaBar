@@ -469,8 +469,11 @@ enum ClaudeConnection {
         }
         // Also recognize literal wrapper operands in pipelines, including escaped paths and aliases.
         if let words = literalWords(command, compoundProfile: root.deletingLastPathComponent()),
-            words.contains(where: {
-                $0.hasPrefix("/") && isManagedPath($0, root: root, previousProfile: previousProfile)
+            words.contains(where: { word in
+                if word.hasPrefix("/") { return isManagedPath(word, root: root, previousProfile: previousProfile) }
+                // A command can cd into the profile before running this relative path.
+                // It may depend on the wrapper, but its working directory cannot establish ownership.
+                return word.split(separator: "/").filter { $0 != "." } == [".quotabar", "statusline.sh"]
             })
         {
             return true

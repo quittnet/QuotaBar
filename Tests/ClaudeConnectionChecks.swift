@@ -198,6 +198,8 @@ struct ClaudeConnectionChecks {
         let originalBackup = try Data(contentsOf: backup)
         let originalState = try Data(contentsOf: state)
         for invocation in [
+            #"cd "$CLAUDE_CONFIG_DIR" && /bin/bash .quotabar/statusline.sh"#,
+            #"cd "$CLAUDE_CONFIG_DIR" && /bin/bash "./.quotabar/./statusline.sh""#,
             "/bin/bash " + quote(path), alias.path,
             "/bin/bash " + spacePath.replacingOccurrences(of: " ", with: "\\ "),
             #"/bin/bash "$CLAUDE_CONFIG_DIR/.quotabar/statusline.sh""#,
@@ -208,6 +210,7 @@ struct ClaudeConnectionChecks {
             let compound = invocation + " | /usr/bin/tr a-z A-Z"
             let profileEnvironment = "export CLAUDE_CONFIG_DIR=" + quote(directory.path) + "; "
             try setCommand(compound, in: directory)
+            precondition(!ClaudeConnection.isConfigured(directory: directory))
             let url = directory.appendingPathComponent("settings.json")
             let edit = try Data(contentsOf: url)
             try check(try run(profileEnvironment + compound, input: "hello") == "HELLO CUSTOM")
@@ -223,7 +226,10 @@ struct ClaudeConnectionChecks {
         // An independent script can share the wrapper's filename prefix.
         let personal = folder.appendingPathComponent("statusline.sh.personal")
         try script("#!/bin/sh\nprintf personal\n", to: personal)
-        for independent in [quote(personal.path), "/bin/bash " + quote(personal.path) + " | /bin/cat"] {
+        for independent in [
+            quote(personal.path), "cd " + quote(directory.path) + " && /bin/bash .quotabar/statusline.sh.personal",
+            "/bin/bash " + quote(personal.path) + " | /bin/cat",
+        ] {
             try setCommand(independent, in: directory)
             try ClaudeConnection.connect(directory: directory, executable: executable)
             try check(try run(statusCommand(settings(directory)), input: "") == "personal")
