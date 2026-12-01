@@ -455,7 +455,14 @@ struct RateLimitsResponse: Decodable {
         case rateLimits, rateLimitsByLimitId, rateLimitResetCredits, accountId, ordinaryUsageAllowed
     }
 
-    private enum BucketKey: String, CodingKey { case codex }
+    private struct BucketKey: CodingKey {
+        static let codex = Self(stringValue: "codex")
+        let stringValue: String
+        var intValue: Int? { nil }
+
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -467,9 +474,10 @@ struct RateLimitsResponse: Decodable {
         } else {
             let legacy = try? values.decode(Snapshot.self, forKey: .rateLimits)
             // A malformed or nonempty map cannot establish that an unidentified legacy bucket belongs to Codex.
-            let noMap =
+            let noBuckets =
                 !values.contains(.rateLimitsByLimitId) || (try? values.decodeNil(forKey: .rateLimitsByLimitId)) == true
-            let compatible = legacy?.limitId == "codex" || (legacy?.limitId == nil && noMap)
+                || buckets?.allKeys.isEmpty == true
+            let compatible = legacy?.limitId == "codex" || (legacy?.limitId == nil && noBuckets)
             selected = compatible ? legacy : nil
         }
         windows = selected?.windows ?? []

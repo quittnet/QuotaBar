@@ -100,7 +100,16 @@ enum CoreChecks {
              "rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":30},"secondary":{"usedPercent":null}},
              "alternate":{"primary":{"usedPercent":"unknown"}}}}
             """)
-        try unavailable(#"{"rateLimitsByLimitId":"bad","rateLimits":{"primary":{"usedPercent":1}}}"#)
+        for map in ["{}", "null"] {
+            let legacy = try read(
+                #"{"rateLimitsByLimitId":\#(map),"rateLimits":{"primary":{"usedPercent":37,"windowDurationMins":300}}}"#
+            )
+            precondition(legacy.windows == [QuotaWindow(minutes: 300, used: 37, resetsAt: nil)])
+        }
+        for map in [#""bad""#, "[]", #"{"alternate":{}}"#, #"{"codex":null}"#] {
+            try unavailable(#"{"rateLimitsByLimitId":\#(map),"rateLimits":{"primary":{"usedPercent":1}}}"#)
+        }
+        try unavailable(#"{"rateLimitsByLimitId":{},"rateLimits":{"limitId":"alternate","primary":{"usedPercent":1}}}"#)
         let expiredWithBalance = try read(
             """
             {"rateLimits":{"primary":{"usedPercent":100,"resetsAt":1800000000}},
