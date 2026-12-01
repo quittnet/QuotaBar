@@ -11,8 +11,10 @@ enum TokenPricingChecks {
                 model: "gpt-6.2-sol", input: input, cached: cached, cacheWrite: writes, output: 1_000,
                 total: input + 1_000)
         }
-        precondition(close(codex(272_000, 20_000, 2_000), (250_000 * 2 + 20_000 * 0.1 + 2_000 * 2.5 + 10_000) / 1e6))
-        precondition(close(codex(272_001, 20_000, 2_000), (250_001 * 4 + 20_000 * 0.2 + 2_000 * 5 + 15_000) / 1e6))
+        let standardCache = 20_000 * 0.1 + 2_000 * 2.5
+        let longInputCache = 20_000 * 0.2 + 2_000 * 5.0
+        precondition(close(codex(272_000, 20_000, 2_000), (250_000 * 2.0 + standardCache + 10_000) / 1e6))
+        precondition(close(codex(272_001, 20_000, 2_000), (250_001 * 4.0 + longInputCache + 15_000) / 1e6))
         precondition(codex(100, 90, 11) == nil)
         // Standard GPT-5.6 Sol prices after the promotion expired.
         let solOutput = TokenPricing.codex(model: "gpt-5.6-sol", input: 0, cached: 0, output: 100_000, total: 100_000)
