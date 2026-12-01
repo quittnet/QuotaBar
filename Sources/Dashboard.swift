@@ -131,6 +131,7 @@ struct Dashboard: View {
     let prepareReset: () -> Void
     let cancelReset: () -> Void
     let confirmReset: () -> Void
+    let copyUsage: @MainActor () -> Bool
     let refresh: () -> Void
     let checkForUpdates: () -> Void
     let quit: () -> Void
@@ -413,6 +414,7 @@ struct Dashboard: View {
                         .fixedSize()
                 }
             }
+            CopyUsageButton(copy: copyUsage)
             Button(action: refresh) {
                 Image(systemName: "arrow.clockwise")
                     .frame(width: 22, height: 22)
@@ -940,6 +942,30 @@ struct Dashboard: View {
                 countdownText
                 forecastText
             }
+        }
+    }
+}
+
+private struct CopyUsageButton: View {
+    let copy: @MainActor () -> Bool
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            copied = copy()
+            if !copied { NSSound.beep() }
+        } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .frame(width: 22, height: 22)
+        }
+        .buttonStyle(.borderless)
+        .help("Copy an image of all usage bars and expanded Details")
+        .accessibilityLabel("Copy expanded usage image")
+        .accessibilityIdentifier("copy-expanded-usage")
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { copied = false }
         }
     }
 }

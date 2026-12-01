@@ -336,6 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             prepareReset: { owner()?.prepareReset() },
             cancelReset: { owner()?.cancelReset(confirmation: confirmation) },
             confirmReset: { owner()?.confirmReset(confirmation: confirmation) },
+            copyUsage: { owner()?.copyExpandedUsage(to: .general) ?? false },
             refresh: { owner()?.refreshFromPanel() },
             checkForUpdates: {
                 guard let delegate = owner() else { return }
@@ -523,6 +524,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         defaults.set(expanded ? ["details"] : [], forKey: "expandedDashboardSections")
         if expanded, dropdown?.isVisible == true { refreshVisibleTokensIfDue() }
         updateViews()
+    }
+
+    func copyExpandedUsage(to pasteboard: NSPasteboard) -> Bool {
+        guard page == .usage, dropdown?.isVisible == true else { return false }
+        setDetailsExpanded(true)
+        guard let png = dropdown.expandedUsagePNG() else { return false }
+        pasteboard.clearContents()
+        return pasteboard.setData(png, forType: .png)
     }
 
     private func setShowSpend(_ show: Bool) {

@@ -260,7 +260,11 @@ enum MenuChecks {
                             capture(content, at: path)
                         }
                         checkedBothDetails = true
-                        controller.dashboard.rootView.setDetailsExpanded(true)
+                        if useFixtures {
+                            checkCopyExpandedUsage(controller)
+                        } else {
+                            controller.dashboard.rootView.setDetailsExpanded(true)
+                        }
                         controller.dashboard.rootView.selectProvider(.claude)
                         step = .pickingCodexDetails
                         return
@@ -1259,6 +1263,45 @@ enum MenuChecks {
         checkContentFits(host, in: controller.dropdown)
     }
 
+    @MainActor private static func checkCopyExpandedUsage(_ controller: AppDelegate) {
+        let panel = controller.dropdown!
+        let content = panel.contentView!
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        for alreadyExpanded in [false, true] {
+            precondition(controller.dashboard.rootView.detailsExpanded == alreadyExpanded)
+            pasteboard.clearContents()
+            precondition(controller.copyExpandedUsage(to: pasteboard))
+            precondition(panel.isVisible)
+            checkBothSummaries(controller, detailsVisible: true)
+            guard let data = pasteboard.data(forType: .png),
+                data.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+                let bitmap = NSBitmapImageRep(data: data)
+            else { preconditionFailure("Copy must put a decodable PNG on the pasteboard.") }
+            let size = content.convertToBacking(content.bounds).size
+            precondition(bitmap.pixelsWide == Int(size.width.rounded()))
+            precondition(bitmap.pixelsHigh == Int(size.height.rounded()))
+
+            // The two fixture summaries draw blue and orange bars against the panel background.
+            var hasCodex = false
+            var hasClaude = false
+            for x in stride(from: bitmap.pixelsWide / 6, to: bitmap.pixelsWide / 2, by: 12) {
+                for y in stride(from: 0, to: bitmap.pixelsHigh, by: 2) {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    hasCodex = hasCodex || color.blueComponent > color.redComponent + 0.25
+                    let orange =
+                        color.redComponent > color.greenComponent + 0.2
+                        && color.greenComponent > color.blueComponent + 0.05
+                    hasClaude = hasClaude || orange
+                }
+                if hasCodex && hasClaude { break }
+            }
+            precondition(hasCodex && hasClaude, "The copied panel must include both providers’ usage bars.")
+        }
+        print("Copy produced an expanded usage PNG from both disclosure states and kept the panel open.")
+    }
+
     @MainActor private static func checkReportFooter(_ display: QuotaDisplay, in window: NSWindow) {
         guard let reading = display.reading else { preconditionFailure("Expected the selected provider's reading.") }
         let expectedTime = display.reportTime(reading.fetchedAt)
@@ -1267,18 +1310,20 @@ enum MenuChecks {
             let readValue: (() -> Any?)? = node.accessibilityValue
             let value = readValue?() as? String ?? ""
             let label = node.accessibilityLabel?() ?? ""
-            if node.accessibilityIdentifier?() == "limit-report-time" {
+            let identifier = node.accessibilityIdentifier?()
+            if identifier == "limit-report-time" {
                 precondition(node.accessibilityRole?() == .staticText && value.contains(expectedTime))
                 row.append(node.accessibilityFrame?() ?? .zero)
             } else if node.accessibilityRole?() == .staticText && value.hasPrefix("Refresh")
-                || label == "Refresh limits and token totals" || node.accessibilityIdentifier?() == "open-settings"
+                || label == "Refresh limits and token totals" || identifier == "copy-expanded-usage"
+                || identifier == "open-settings"
             {
                 row.append(node.accessibilityFrame?() ?? .zero)
             }
             for child in node.accessibilityChildren?() ?? [] { visit(child as AnyObject) }
         }
         visit(window)
-        precondition(row.count == 4, "Expected the report time, countdown, Refresh and Settings in the footer.")
+        precondition(row.count == 5, "Expected the report time, countdown, Copy, Refresh and Settings in the footer.")
         for frame in row {
             precondition(!frame.isEmpty && window.frame.contains(frame))
             precondition(abs(frame.midY - row[0].midY) <= 2, "Footer items must share one line.")
@@ -1295,11 +1340,16 @@ enum MenuChecks {
             AXUIElementCreateApplication(getpid()), kAXRoleAttribute as CFString, &appRole)
         var buttons: [String: String] = [:]
         var countdowns: [String] = []
+        var copyButtons = 0
         func visit(_ node: AnyObject) {
             let readValue: (() -> Any?)? = node.accessibilityValue
             let value = readValue?() as? String
             switch node.accessibilityRole?() {
             case .button:
+                if node.accessibilityIdentifier?() == "copy-expanded-usage" {
+                    precondition(node.accessibilityLabel?()?.localizedCaseInsensitiveContains("copy") == true)
+                    copyButtons += 1
+                }
                 if let label = node.accessibilityLabel?(), let value { buttons[label] = value }
             case .staticText:
                 if let value { countdowns.append(value) }
@@ -1308,6 +1358,7 @@ enum MenuChecks {
             for child in node.accessibilityChildren?() ?? [] { visit(child as AnyObject) }
         }
         visit(window)
+        precondition(copyButtons == 1, "The collapsed panel must expose the Copy button.")
         for (label, value) in [
             ("Codex 5-hour limit", "72% remaining"), ("Codex weekly limit", "46% remaining"),
             ("Claude 5-hour limit", "84% remaining"), ("Claude weekly limit", "52% remaining"),

@@ -208,6 +208,29 @@ final class DropdownPanel: NSPanel {
         fitToDashboard(at: geometry)
     }
 
+    func expandedUsagePNG() -> Data? {
+        guard isVisible, dashboard.rootView.page == .usage, dashboard.rootView.detailsExpanded,
+            let content = contentView, let anchor, let geometry = AnchorGeometry(anchor)
+        else { return nil }
+        fitToDashboard(at: geometry)
+        content.layoutSubtreeIfNeeded()
+        content.displayIfNeeded()
+        let bounds = content.bounds
+        guard !bounds.isEmpty, let bitmap = content.bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
+        content.cacheDisplay(in: bounds, to: bitmap)
+
+        // The popover material normally blends with the desktop. Give the copied image its own backdrop.
+        guard let graphics = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+        content.effectiveAppearance.performAsCurrentDrawingAppearance {
+            let context = graphics.cgContext
+            context.setBlendMode(.destinationOver)
+            context.setFillColor(NSColor.windowBackgroundColor.cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
+            context.flush()
+        }
+        return bitmap.representation(using: .png, properties: [:])
+    }
+
     private func fitToDashboard(at geometry: AnchorGeometry) {
         let limits = geometry.limits
         dashboard.view.layoutSubtreeIfNeeded()
