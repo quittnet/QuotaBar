@@ -3,6 +3,41 @@ import Foundation
 
 @main @MainActor
 enum NetworkSignalChecks {
+    private static func checkRouteDebounce(route: (String) -> NSDictionary) {
+        var timers: [Timer] = []
+        let monitor = NetworkChanges { timers.append($0) }
+        var events: [Bool] = []
+        monitor.onChange = { events.append($0) }
+        monitor.updateRoutes(route("initial"))
+        monitor.updatePath(connected: true, interfaceTypes: [.wifi], wifiInterfaces: ["en0"])
+        monitor.updateRoutes(route("connected"))
+        precondition(timers.count == 1, "Route changes must preserve the first reachable path timer")
+        timers.removeLast().fire()
+        precondition(events == [true])
+
+        monitor.updateRoutes(route("switch"))
+        let firstTimers = timers.map { (timer: $0, deadline: $0.fireDate) }
+        precondition(firstTimers.count == 2)
+        for index in 0..<20 { monitor.updateRoutes(route("switch-\(index)")) }
+        let surviving = firstTimers.filter { $0.timer.isValid }
+        precondition(surviving.count == 1, "A switch deadline must survive continuous route updates")
+        precondition(surviving[0].timer.fireDate == surviving[0].deadline)
+        surviving[0].timer.fire()
+        precondition(events == [true, true] && timers.allSatisfy { !$0.isValid })
+
+        timers.removeAll()
+        monitor.updateRoutes(route("temporary"))
+        monitor.updateRoutes(route("switch-19"))
+        for timer in timers where timer.isValid { timer.fire() }
+        precondition(events == [true, true], "Returning to the delivered route must stay silent")
+
+        timers.removeAll()
+        monitor.updateRoutes(route("another-switch"))
+        monitor.updatePath(connected: false, interfaceTypes: [], wifiInterfaces: [])
+        precondition(events == [true, true, false] && timers.allSatisfy { !$0.isValid })
+        monitor.stop()
+    }
+
     static func main() async throws {
         let monitor = NetworkChanges()
         var events: [Bool] = []
@@ -24,6 +59,7 @@ enum NetworkSignalChecks {
             precondition(events == expected, "Expected \(expected), received \(events)")
         }
 
+        checkRouteDebounce { route($0) }
         monitor.updateRoutes(route("router-a"))
         monitor.updatePath(connected: true, interfaceTypes: [.wifi], wifiInterfaces: ["en0"])
         try await expect([true])

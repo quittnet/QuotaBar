@@ -34,8 +34,14 @@ final class NetworkChanges: NSObject, CWEventDelegate {
     private var delivered: Signature?
     private var pendingSSIDInterfaces = Set<String>()
     private var pending: Timer?
+    private var switchLimit: Timer?
+    private let addTimer: (Timer) -> Void
 
     private static let keys = ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6"]
+
+    init(addTimer: @escaping (Timer) -> Void = { RunLoop.main.add($0, forMode: .common) }) {
+        self.addTimer = addTimer
+    }
 
     func start() {
         stop()
@@ -73,8 +79,7 @@ final class NetworkChanges: NSObject, CWEventDelegate {
     }
 
     func stop() {
-        pending?.invalidate()
-        pending = nil
+        cancelChange()
         monitor?.cancel()
         monitor = nil
         if let store { SCDynamicStoreSetDispatchQueue(store, nil) }
@@ -128,9 +133,8 @@ final class NetworkChanges: NSObject, CWEventDelegate {
         guard let connected = current.connected, onChange != nil else { return }
         // Let the first reachable path through while VPN and route details continue to settle.
         if connected, delivered?.connected != true, pending != nil { return }
-        pending?.invalidate()
-        pending = nil
         if !connected {
+            cancelChange()
             pendingSSIDInterfaces.removeAll()
             guard delivered?.connected != false else { return }
             delivered = current
@@ -138,11 +142,26 @@ final class NetworkChanges: NSObject, CWEventDelegate {
             return
         }
         guard current != delivered || !pendingSSIDInterfaces.isEmpty else { return }
-        // The route and Wi-Fi can announce the same switch. Deliver the settled state once.
-        let timer = Timer(timeInterval: 0.75, repeats: false) { [weak self] _ in
+        // Coalesce route and Wi-Fi announcements, but bound the wait during a noisy switch.
+        pending?.invalidate()
+        pending = changeTimer(after: 0.75)
+        if delivered?.connected == true, switchLimit == nil {
+            switchLimit = changeTimer(after: 1.5)
+        }
+    }
+
+    private func cancelChange() {
+        pending?.invalidate()
+        pending = nil
+        switchLimit?.invalidate()
+        switchLimit = nil
+    }
+
+    private func changeTimer(after delay: TimeInterval) -> Timer {
+        let timer = Timer(fire: Date(timeIntervalSinceNow: delay), interval: 0, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.pending = nil
+                self.cancelChange()
                 let switched =
                     self.current != self.delivered || self.pendingSSIDInterfaces.contains(where: self.usesWifi)
                 self.pendingSSIDInterfaces.removeAll()
@@ -151,8 +170,8 @@ final class NetworkChanges: NSObject, CWEventDelegate {
                 self.onChange?(true)
             }
         }
-        pending = timer
-        RunLoop.main.add(timer, forMode: .common)
+        addTimer(timer)
+        return timer
     }
 
     private func usesWifi(_ interfaceName: String) -> Bool {
