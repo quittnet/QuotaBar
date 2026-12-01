@@ -14,6 +14,12 @@ enum TokenPricingChecks {
         precondition(close(codex(272_000, 20_000, 2_000), (250_000 * 2 + 20_000 * 0.1 + 2_000 * 2.5 + 10_000) / 1e6))
         precondition(close(codex(272_001, 20_000, 2_000), (250_001 * 4 + 20_000 * 0.2 + 2_000 * 5 + 15_000) / 1e6))
         precondition(codex(100, 90, 11) == nil)
+        // Standard GPT-5.6 Sol prices after the promotion expired.
+        let solOutput = TokenPricing.codex(model: "gpt-5.6-sol", input: 0, cached: 0, output: 100_000, total: 100_000)
+        precondition(close(solOutput, 3))
+        let solInput = TokenPricing.codex(
+            model: "gpt-5.6-sol", input: 100_000, cached: 20_000, cacheWrite: 30_000, output: 0, total: 100_000)
+        precondition(close(solInput, (50_000 * 5 + 20_000 * 0.5 + 30_000 * 6.25) / 1e6))
         func gpt54(_ id: String, input: Int64 = 10_000, writes: Int64 = 0) -> Double? {
             TokenPricing.codex(
                 model: id, input: input, cached: 0, cacheWrite: writes, output: 1_000, total: input + 1_000)

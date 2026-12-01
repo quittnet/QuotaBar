@@ -211,7 +211,7 @@ struct Dashboard: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, 8)
                             .help(
-                                "Usage recorded on this Mac since midnight. Spend is estimated in USD at standard API rates."
+                                "Usage recorded on this Mac since midnight. Spend is estimated in USD at standard API rates from \(TokenPricing.tableDate)."
                             )
                             .accessibilityLabel(
                                 summary.display.provider.name + " today, "
@@ -1138,10 +1138,15 @@ struct TokenHistoryTable: View {
                 .accessibilityIdentifier("history-peak-day")
                 .help("The highest daily token count in this provider’s retained local history.")
             }
-            if showSpend && totals.hasRetainedUsage && (totals.partial || totals.spend.hasPartialPeriod) {
-                Text("* Partial estimate. A dash means cost is unavailable.")
+            if showSpend && totals.hasRetainedUsage {
+                Text("All periods use API rates from \(TokenPricing.tableDate).")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if totals.partial || totals.spend.hasPartialPeriod {
+                    Text("* Partial estimate. A dash means cost is unavailable.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }

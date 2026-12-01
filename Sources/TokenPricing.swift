@@ -64,7 +64,8 @@ struct TokenSpendTotals: Sendable, Equatable {
 
 enum TokenPricing {
     // Increment when a rate or calculation changes so retained transcripts are repriced.
-    static let revision = 2
+    static let revision = 3
+    static let tableDate = "December 1, 2026"
 
     // Only documented snapshots share an alias's prices and cache-write rules.
     private static let codexSnapshotAliases = [
@@ -79,7 +80,7 @@ enum TokenPricing {
         "gpt-5-nano-2025-08-07": "gpt-5-nano",
     ]
 
-    // Standard, first-party USD per million text tokens, checked 2026-11-22.
+    // Standard, first-party USD per million text tokens. The bundled table applies to all periods.
     // https://developers.openai.com/api/docs/pricing.md
     // https://platform.claude.com/docs/en/about-claude/pricing
     private struct Rates: Equatable {
@@ -105,7 +106,7 @@ enum TokenPricing {
         case "gpt-6-luna": rates = Rates(0.1, 0.01, 0.5)
         case "gpt-6-sol": rates = Rates(2, 0.2, 10)
         case "gpt-5.6-terra": rates = Rates(2, 0.2, 12)
-        case "gpt-5.6-sol": rates = Rates(4, 0.4, 20)
+        case "gpt-5.6-sol": rates = Rates(5, 0.5, 30)
         case "gpt-5.6-luna": rates = Rates(0.2, 0.02, 1.2)
         case "gpt-5.5": rates = Rates(5, 0.5, 30)
         case "gpt-5.4": rates = Rates(2.5, 0.25, 15)

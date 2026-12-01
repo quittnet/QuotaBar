@@ -1296,6 +1296,7 @@ enum MenuChecks {
                 precondition(rows.filter { $0.hasPrefix(period + ", ") }.count == 1, "Missing history row: \(rows)")
                 precondition(!rows.contains(period))
             }
+            precondition(rows.contains("All periods use API rates from \(TokenPricing.tableDate).") == spend)
             if spend {
                 precondition(rows.contains("Today, estimated API cost unavailable"))
                 precondition(rows.contains("Yesterday, partial estimated API cost, " + partialAmount))
