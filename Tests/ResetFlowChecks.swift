@@ -256,6 +256,7 @@ enum ResetFlowChecks {
         fifoLock.received(valid.reading!, generation: fifoLock.readGeneration())
         fifoLock.prepare(valid)
         precondition(fifoLock.begin(valid) == nil && fifoLock.phase == .ready)
+        try checkRecordDirectories(in: dir, display: valid)
         try checkPendingRefresh(in: dir, original: valid, other: display(3, account: "other"))
         try checkInterruptedCompletion(in: dir, original: valid)
         try checkReconciledGenerations(in: dir)
@@ -264,6 +265,57 @@ enum ResetFlowChecks {
         print(
             "Reset confirmation, cancellation, double-click, relaunch, account switch, polling budget and clean failures passed."
         )
+    }
+
+    @MainActor static func checkRecordDirectories(in dir: URL, display: QuotaDisplay) throws {
+        let files = FileManager.default
+        let reading = try require(display.reading)
+        let folder = dir.appendingPathComponent("reset-directory")
+        let file = folder.appendingPathComponent("pending")
+        let link = dir.appendingPathComponent("reset-directory-link")
+        try files.createDirectory(
+            at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try files.createSymbolicLink(at: link, withDestinationURL: folder)
+        let linkedStore = UsageResets(file: link.appendingPathComponent("pending"))
+        precondition(linkedStore.phase == .storageUnavailable)
+        linkedStore.received(reading, generation: linkedStore.readGeneration())
+        let contents = try files.contentsOfDirectory(atPath: folder.path)
+        precondition(contents.isEmpty && !linkedStore.canPrepare(display))
+
+        let store = UsageResets(file: file)
+        for mode: mode_t in [0o770, 0o702] {
+            store.received(reading, generation: store.readGeneration())
+            precondition(store.canPrepare(display))
+            precondition(chmod(folder.path, mode) == 0)
+            store.prepare(display)
+            precondition(!store.canPrepare(display) && store.phase == .ready)
+            precondition(chmod(folder.path, 0o750) == 0)
+            store.prepare(display)
+            precondition(store.phase == .confirming)
+            precondition(chmod(folder.path, mode) == 0)
+            precondition(store.begin(display) == nil && store.phase == .storageUnavailable)
+            precondition(!files.fileExists(atPath: file.path))
+            let blocked = UsageResets(file: folder.appendingPathComponent("other"))
+            blocked.received(reading, generation: blocked.readGeneration())
+            precondition(!files.fileExists(atPath: folder.appendingPathComponent("other.lock").path))
+            precondition(!files.fileExists(atPath: folder.appendingPathComponent("other.completed").path))
+            precondition(chmod(folder.path, 0o750) == 0)
+        }
+
+        store.received(reading, generation: store.readGeneration())
+        store.prepare(display)
+        let attempt = try require(store.begin(display))
+        precondition(chmod(folder.path, 0o770) == 0)
+        store.received(reading, generation: store.readGeneration())
+        store.finish(.failedBeforeSending, reading: reading)
+        precondition(files.fileExists(atPath: file.path))
+        let blockedRetry = UsageResets(file: file)
+        precondition(blockedRetry.phase == .storageUnavailable && !blockedRetry.isRetry)
+        precondition(chmod(folder.path, 0o700) == 0)
+        blockedRetry.received(reading, generation: blockedRetry.readGeneration())
+        blockedRetry.prepare(display)
+        precondition(blockedRetry.begin(display) == attempt)
+        blockedRetry.finish(.nothingToReset, reading: reading)
     }
 
     @MainActor static func checkPendingRefresh(in dir: URL, original: QuotaDisplay, other: QuotaDisplay) throws {

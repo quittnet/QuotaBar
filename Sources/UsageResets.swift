@@ -147,9 +147,7 @@ final class UsageResets {
     func readGeneration() -> ReadGeneration {
         do {
             let directory = file.deletingLastPathComponent()
-            try FileManager.default.createDirectory(
-                at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let fd = try Self.openLock(at: file.appendingPathExtension("lock").path)
+            let fd = try openLock(createDirectoryIfMissing: true)
             defer { close(fd) }
             guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileLocking) }
             let fence = try Self.read(Fence.self, at: fenceFile)
@@ -334,13 +332,34 @@ final class UsageResets {
 
     private static let maximumRecordBytes = 1024 * 1024
 
+    private static func recordDirectoryExists(_ directory: URL) throws -> Bool {
+        var info = stat()
+        if lstat(directory.path, &info) != 0 {
+            if errno == ENOENT { return false }
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+        guard (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == geteuid(), info.st_mode & 0o022 == 0 else {
+            throw RecoveryFailure("The reset record folder must be an owned directory with restricted write access.")
+        }
+        return true
+    }
+
     private static func read<Value: Decodable>(_ type: Value.Type, at file: URL) throws -> Value? {
+        guard try recordDirectoryExists(file.deletingLastPathComponent()) else { return nil }
         guard let data = try PrivateFile.read(file, maximumBytes: maximumRecordBytes) else { return nil }
         return try JSONDecoder().decode(type, from: data)
     }
 
-    private static func openLock(at path: String) throws -> Int32 {
-        let descriptor = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+    private func openLock(createDirectoryIfMissing: Bool = false) throws -> Int32 {
+        let directory = file.deletingLastPathComponent()
+        if try !Self.recordDirectoryExists(directory) {
+            guard createDirectoryIfMissing else { throw CocoaError(.fileNoSuchFile) }
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            guard try Self.recordDirectoryExists(directory) else { throw CocoaError(.fileNoSuchFile) }
+        }
+        let lockPath = file.appendingPathExtension("lock").path
+        let descriptor = open(lockPath, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
         var info = stat()
         guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_uid == geteuid(),
@@ -399,7 +418,8 @@ final class UsageResets {
 
     func canPrepare(_ display: QuotaDisplay) -> Bool {
         guard phase == .ready || phase == .uncertain, let reading = display.reading,
-            !display.stale, !display.refreshing, afterRecovery(reading)
+            !display.stale, !display.refreshing, afterRecovery(reading),
+            (try? Self.recordDirectoryExists(file.deletingLastPathComponent())) == true
         else { return false }
         if let pending {
             return pending.matchesOwner(in: reading)
@@ -460,13 +480,7 @@ final class UsageResets {
         cancelInvalidConfirmation(display)
         guard phase == .confirming, let attempt = selection, let reading = display.reading else { return nil }
         do {
-            try FileManager.default.createDirectory(
-                at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700])
-            // A newly created application-support folder also needs its name published.
-            try Self.syncDirectory(file.deletingLastPathComponent().deletingLastPathComponent())
-            let lockPath = file.appendingPathExtension("lock").path
-            let fd = try Self.openLock(at: lockPath)
+            let fd = try openLock(createDirectoryIfMissing: true)
             guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
                 close(fd)
                 cancel()
@@ -474,6 +488,8 @@ final class UsageResets {
                 return nil
             }
             lockFD = fd
+            // A newly created application-support folder also needs its name published.
+            try Self.syncDirectory(file.deletingLastPathComponent().deletingLastPathComponent())
             let currentFence = try Self.read(Fence.self, at: fenceFile)
             guard currentFence == confirmationFence, afterRecovery(reading) else {
                 releaseLock()
@@ -580,6 +596,9 @@ final class UsageResets {
         }
         clearUnverifiedBalanceNotice(for: reading)
         do {
+            guard try Self.recordDirectoryExists(file.deletingLastPathComponent()) else {
+                throw CocoaError(.fileNoSuchFile)
+            }
             if outcome == .reset, let completedBalance {
                 let history = try Self.read(ReceiptHistory.self, at: completedFile)
                 var receipts = (history?.receipts ?? []).filter { $0.account != completedBalance.account }
@@ -662,14 +681,7 @@ final class UsageResets {
 
     private func withRecoveryLock<T>(_ body: () throws -> T) throws -> T {
         guard phase != .submitting, lockFD < 0 else { throw RecoveryFailure("A reset is still in progress.") }
-        var directoryInfo = stat()
-        let directory = file.deletingLastPathComponent()
-        guard lstat(directory.path, &directoryInfo) == 0, (directoryInfo.st_mode & S_IFMT) == S_IFDIR,
-            directoryInfo.st_uid == geteuid(), directoryInfo.st_mode & 0o022 == 0
-        else {
-            throw RecoveryFailure("The reset record folder must be an owned directory with restricted write access.")
-        }
-        let fd = try Self.openLock(at: file.appendingPathExtension("lock").path)
+        let fd = try openLock()
         defer { close(fd) }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             throw RecoveryFailure("Another QuotaBar window is using a reset.")
@@ -818,7 +830,8 @@ final class UsageResets {
     func received(_ reading: QuotaReading, generation: ReadGeneration) {
         clearUnverifiedBalanceNotice(for: reading)
         balanceNoticeOwner?.verifyOnNextRead = false
-        if phase == .uncertain || phase == .storageUnavailable || (!generation.valid && phase != .submitting) {
+        guard phase != .submitting else { return }
+        if phase == .uncertain || phase == .storageUnavailable || !generation.valid {
             restore()
         }
         verifiedBalance = nil
@@ -829,7 +842,7 @@ final class UsageResets {
                 restore()
             }
             let latest = try Self.read(Fence.self, at: fenceFile)
-            if latest != recoveryFence, phase != .submitting {
+            if latest != recoveryFence {
                 cancel()
                 restore()
             }
@@ -876,7 +889,7 @@ final class UsageResets {
                     && !receipt.awaitsBalance(from: reading)
             }
             if phase != .uncertain, relevant.contains(where: canReconcile) {
-                let fd = try Self.openLock(at: file.appendingPathExtension("lock").path)
+                let fd = try openLock()
                 defer { close(fd) }
                 guard flock(fd, LOCK_EX | LOCK_NB) == 0,
                     try Self.read(Fence.self, at: fenceFile) == recoveryFence
