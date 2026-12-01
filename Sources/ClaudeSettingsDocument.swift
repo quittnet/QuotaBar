@@ -178,9 +178,34 @@ enum ClaudeSettingsCommit {
         }
     }
 
+    /// Keep displaced directory entries until the caller has verified the entire disconnect.
+    final class Removals {
+        fileprivate var files: [(original: URL, staged: URL)] = []
+
+        func restore() -> [String] {
+            var conflicts: [String] = []
+            for file in files.reversed() {
+                // An editor may have created a new file at the original path during cleanup.
+                if renamex_np(file.staged.path, file.original.path, UInt32(RENAME_EXCL)) == 0 {
+                    _ = rmdir(file.staged.deletingLastPathComponent().path)
+                } else {
+                    conflicts.append(file.original.path + " (saved at " + file.staged.path + ")")
+                }
+            }
+            return conflicts
+        }
+
+        func discard() {
+            for file in files {
+                _ = unlink(file.staged.path)
+                _ = rmdir(file.staged.deletingLastPathComponent().path)
+            }
+        }
+    }
+
     static func apply(
         _ proposed: Data?, replacing expected: Data?, at url: URL, permissions: mode_t? = nil,
-        removalIdentity: stat? = nil, observe: Observer?
+        removalIdentity: stat? = nil, removals: Removals? = nil, observe: Observer?
     ) throws {
         let folder = url.deletingLastPathComponent().appendingPathComponent(
             ".quotabar-settings-recovery-" + UUID().uuidString)
@@ -215,7 +240,11 @@ enum ClaudeSettingsCommit {
         removeStaged = false
         try observe?(.afterDisplacing)
         if matches(staged, bytes: expected, identity: removalIdentity ?? source) {
-            removeStaged = true
+            if proposed == nil, let removals {
+                removals.files.append((url, staged))
+            } else {
+                removeStaged = true
+            }
             return
         }
         if let proposed, let proposal {

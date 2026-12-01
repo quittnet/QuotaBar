@@ -269,7 +269,7 @@ enum ClaudeConnection {
         } catch {
             // A concurrent editor may have saved the newly installed wrapper into its own version.
             // Leave its verified script and record available if that version is now active.
-            if connectionFilesReady, (try? selectsWrapper(settingsURL, root: root)) == true { throw error }
+            if connectionFilesReady, (try? selectsWrapper(read(settingsURL), root: root)) == true { throw error }
             let setupError = error
             var conflicts: [String] = []
             for file in rollback.reversed() {
@@ -295,7 +295,7 @@ enum ClaudeConnection {
         var files: [(url: URL, identity: stat, checksum: String?)] = []
         var original: Data?
 
-        func remove() throws {
+        func remove(removals: ClaudeSettingsCommit.Removals? = nil) throws {
             for file in files {
                 let expected: Data
                 if let checksum = file.checksum {
@@ -306,7 +306,7 @@ enum ClaudeConnection {
                 } else {
                     expected = Data()  // The legacy lock was empty when discovered.
                 }
-                try removeVerifiedFile(file.url, expected: expected, identity: file.identity)
+                try removeVerifiedFile(file.url, expected: expected, identity: file.identity, removals: removals)
             }
         }
     }
@@ -432,7 +432,8 @@ enum ClaudeConnection {
                     )
                 }
             }
-            guard try !selectsWrapper(settingsURL, root: root, previousProfile: state.captureProfile) else {
+            let detachedSettings = try read(settingsURL)
+            guard try !selectsWrapper(detachedSettings, root: root, previousProfile: state.captureProfile) else {
                 throw SetupError(
                     message:
                         "A Claude settings edit selected the wrapper again. Review the current status line before disconnecting."
@@ -442,19 +443,37 @@ enum ClaudeConnection {
             let stateURL = root.appendingPathComponent("state.json")
             let cleanupRecord = try JSONEncoder().encode(state)
             try ClaudeSettingsCommit.apply(cleanupRecord, replacing: record.bytes, at: stateURL, observe: nil)
-            try removeVerifiedFile(scriptURL, expected: script)
-            try legacy.remove()
-            try removeVerifiedFile(backupURL, expected: savedBackup)
-            try observe?(.cleanup)
-            try removeVerifiedFile(root.appendingPathComponent("uninstall.sh"), expected: uninstaller.script)
-            try removeVerifiedFile(root.appendingPathComponent(helperName), expected: uninstaller.helper)
-            try removeVerifiedFile(stateURL, expected: cleanupRecord)
+            let removals = ClaudeSettingsCommit.Removals()
+            do {
+                try legacy.remove(removals: removals)
+                try removeVerifiedFile(backupURL, expected: savedBackup, removals: removals)
+                try observe?(.cleanup)
+                try removeVerifiedFile(
+                    root.appendingPathComponent("uninstall.sh"), expected: uninstaller.script, removals: removals)
+                try removeVerifiedFile(
+                    root.appendingPathComponent(helperName), expected: uninstaller.helper, removals: removals)
+                try removeVerifiedFile(scriptURL, expected: script, removals: removals)
+                try removeVerifiedFile(stateURL, expected: cleanupRecord, removals: removals)
+                // Validate the same detached snapshot after the last managed name has been removed.
+                // A stale save may select even an alias that no longer resolves once the wrapper is staged.
+                guard try read(settingsURL) == detachedSettings else {
+                    throw SetupError(message: "Claude Code’s settings changed during disconnect. Try again.")
+                }
+            } catch {
+                let conflicts = removals.restore()
+                if !conflicts.isEmpty {
+                    throw SetupError(
+                        message: error.localizedDescription + " Review " + conflicts.joined(separator: "\n"))
+                }
+                throw error
+            }
+            removals.discard()
             if rmdir(root.path) != 0 && errno != ENOTEMPTY { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         }
     }
 
-    private static func selectsWrapper(_ url: URL, root: URL, previousProfile: String? = nil) throws -> Bool {
-        guard let data = try read(url) else { return false }
+    private static func selectsWrapper(_ data: Data?, root: URL, previousProfile: String? = nil) throws -> Bool {
+        guard let data else { return false }
         let doc = try ClaudeSettingsDocument(data)
         _ = try doc.rawStatusLine()
         guard let line = doc.object["statusLine"] as? [String: Any], let command = line["command"] as? String else {
@@ -798,10 +817,13 @@ enum ClaudeConnection {
 
     // A managed file can change after the preflight. Displace its directory entry and
     // compare the actual bytes before releasing it, as with settings.json itself.
-    private static func removeVerifiedFile(_ url: URL, expected: Data?, identity: stat? = nil) throws {
+    private static func removeVerifiedFile(
+        _ url: URL, expected: Data?, identity: stat? = nil, removals: ClaudeSettingsCommit.Removals? = nil
+    ) throws {
         guard let expected else { return }
         do {
-            try ClaudeSettingsCommit.apply(nil, replacing: expected, at: url, removalIdentity: identity, observe: nil)
+            try ClaudeSettingsCommit.apply(
+                nil, replacing: expected, at: url, removalIdentity: identity, removals: removals, observe: nil)
         } catch {
             throw SetupError(message: "Couldn’t remove " + url.path + ". " + error.localizedDescription)
         }

@@ -1042,6 +1042,31 @@ struct ClaudeConnectionChecks {
         try ClaudeConnection.disconnect(directory: racing)
         try check(try Data(contentsOf: active) == second)
 
+        // An editor can publish its connected settings after disconnect has restored the original command.
+        let reselected = root.appendingPathComponent("cleanup-reselected")
+        try files.createDirectory(at: reselected, withIntermediateDirectories: true)
+        let editedSettings = reselected.appendingPathComponent("settings.json")
+        let original = #"{ "theme":"light", "statusLine":{"type":"command","command":"printf original"} }"#
+        try Data(original.utf8).write(to: editedSettings)
+        try ClaudeConnection.connect(directory: reselected, executable: executable)
+        let connected = try String(contentsOf: editedSettings, encoding: .utf8)
+        let edited = Data(connected.replacingOccurrences(of: "light", with: "dark").utf8)
+        try mustFail {
+            try ClaudeConnection.disconnect(directory: reselected) { stage in
+                if stage == .cleanup { try edited.write(to: editedSettings, options: .atomic) }
+            }
+        }
+        try check(try Data(contentsOf: editedSettings) == edited)
+        precondition(ClaudeConnection.canDisconnect(directory: reselected))
+        precondition(ClaudeConnection.isConfigured(directory: reselected))
+        try check(try run(statusCommand(settings(reselected)), input: "{}") == "original")
+        let backup = reselected.appendingPathComponent(".quotabar/previous-settings.json")
+        try check(try Data(contentsOf: backup) == Data(original.utf8))
+        try ClaudeConnection.disconnect(directory: reselected)
+        let restored = Data(original.replacingOccurrences(of: "light", with: "dark").utf8)
+        try check(try Data(contentsOf: editedSettings) == restored)
+        try check(try files.contentsOfDirectory(atPath: reselected.path) == ["settings.json"])
+
         let changedDuringCleanup = root.appendingPathComponent("cleanup-edit")
         try ClaudeConnection.connect(directory: changedDuringCleanup, executable: executable)
         let launcher = changedDuringCleanup.appendingPathComponent(".quotabar/uninstall.sh")
@@ -1061,7 +1086,10 @@ struct ClaudeConnectionChecks {
             }
         }
         precondition(ClaudeConnection.canDisconnect(directory: dir))
-        precondition(!files.fileExists(atPath: dir.appendingPathComponent(".quotabar/previous-settings.json").path))
+        let interruptedBackup = dir.appendingPathComponent(".quotabar/previous-settings.json")
+        try check(try Data(contentsOf: interruptedBackup) == second)
+        // Older versions could be interrupted after deleting the backup.
+        try files.removeItem(at: interruptedBackup)
         try ClaudeConnection.disconnect(directory: dir)
         precondition(!ClaudeConnection.canDisconnect(directory: dir))
         try check(try Data(contentsOf: url) == second)
