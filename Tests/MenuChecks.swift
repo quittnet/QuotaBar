@@ -1283,23 +1283,80 @@ enum MenuChecks {
             precondition(bitmap.pixelsWide == Int(size.width.rounded()))
             precondition(bitmap.pixelsHigh == Int(size.height.rounded()))
 
-            // The two fixture summaries draw blue and orange bars against the panel background.
-            var hasCodex = false
-            var hasClaude = false
-            for x in stride(from: bitmap.pixelsWide / 6, to: bitmap.pixelsWide / 2, by: 12) {
-                for y in stride(from: 0, to: bitmap.pixelsHigh, by: 2) {
-                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                    hasCodex = hasCodex || color.blueComponent > color.redComponent + 0.25
-                    let orange =
-                        color.redComponent > color.greenComponent + 0.2
-                        && color.greenComponent > color.blueComponent + 0.05
-                    hasClaude = hasClaude || orange
-                }
-                if hasCodex && hasClaude { break }
-            }
-            precondition(hasCodex && hasClaude, "The copied panel must include both providers’ usage bars.")
+            checkExpandedUsagePixels(bitmap, in: panel)
         }
         print("Copy produced an expanded usage PNG from both disclosure states and kept the panel open.")
+    }
+
+    @MainActor private static func checkExpandedUsagePixels(_ bitmap: NSBitmapImageRep, in panel: NSWindow) {
+        var frames: [String: NSRect] = [:]
+        func visit(_ node: AnyObject) {
+            let readValue: (() -> Any?)? = node.accessibilityValue
+            let frame = node.accessibilityFrame?() ?? .zero
+            if !frame.isEmpty {
+                for text in [node.accessibilityLabel?(), readValue?() as? String].compactMap({ $0 }) {
+                    frames[text] = frame
+                }
+            }
+            for child in node.accessibilityChildren?() ?? [] { visit(child as AnyObject) }
+        }
+        visit(panel)
+
+        let content = panel.contentView!
+        let screen = panel.convertToScreen(content.convert(content.bounds, to: nil))
+        let scaleX = CGFloat(bitmap.pixelsWide) / screen.width
+        let scaleY = CGFloat(bitmap.pixelsHigh) / screen.height
+        func crop(_ frame: NSRect) -> NSBitmapImageRep {
+            precondition(!frame.isEmpty && screen.contains(frame), "Missing or clipped snapshot landmark: \(frame)")
+            // Accessibility uses a bottom-left screen origin. CGImage cropping starts at the top left.
+            let pixels = CGRect(
+                x: (frame.minX - screen.minX) * scaleX, y: (screen.maxY - frame.maxY) * scaleY,
+                width: frame.width * scaleX, height: frame.height * scaleY)
+            return NSBitmapImageRep(cgImage: bitmap.cgImage!.cropping(to: pixels.integral)!)
+        }
+
+        for provider in UsageProvider.allCases {
+            for limit in ["5-hour limit", "weekly limit"] {
+                let label = provider.name + " " + limit
+                guard let percentage = frames[label],
+                    let countdown = frames.first(where: { $0.key.hasPrefix(label + ". Limit resets in ") })?.value
+                else { preconditionFailure("Missing snapshot reference frames for \(label).") }
+                // Each fixture fills at least the first quarter of its bar. Check an entire span between
+                // the percentage and countdown, away from both the rounded cap and the forecast.
+                let width = percentage.maxX - countdown.minX
+                let bar = crop(
+                    NSRect(
+                        x: countdown.minX + width * 0.05, y: countdown.maxY,
+                        width: width * 0.15, height: percentage.minY - countdown.maxY))
+                let hasFill = (0..<bar.pixelsHigh).contains { y in
+                    (0..<bar.pixelsWide).allSatisfy { x in
+                        guard let color = bar.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                        if provider == .codex { return color.blueComponent > color.redComponent + 0.25 }
+                        return color.redComponent > color.greenComponent + 0.2
+                            && color.greenComponent > color.blueComponent + 0.05
+                    }
+                }
+                precondition(hasFill, "Missing \(label) bar in the copied PNG.")
+            }
+        }
+
+        for title in ["Tokens on this Mac", "Usage resets"] {
+            guard let frame = frames[title] else { preconditionFailure("Missing Details heading: \(title)") }
+            let heading = crop(frame)
+            // Across letter strokes, ink and background alternate in either light or dark appearance.
+            let hasText = (0..<heading.pixelsHigh).contains { y in
+                var previous: CGFloat?
+                var transitions = 0
+                for x in 0..<heading.pixelsWide {
+                    guard let color = heading.colorAt(x: x, y: y)?.usingColorSpace(.genericGray) else { continue }
+                    let white = color.whiteComponent
+                    if let previous, abs(white - previous) > 0.18 { transitions += 1 }
+                    previous = white
+                }
+                return transitions >= 4
+            }
+            precondition(hasText, "Missing rendered Details heading in the copied PNG: \(title)")
+        }
     }
 
     @MainActor private static func checkReportFooter(_ display: QuotaDisplay, in window: NSWindow) {
