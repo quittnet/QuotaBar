@@ -32,6 +32,7 @@ enum ClaudeUsageClient {
         }
         let input = Pipe()
         let output = Pipe()
+        let diagnostics = Pipe()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
             "quotabar-usage-" + UUID().uuidString)
         try FileManager.default.createDirectory(
@@ -48,7 +49,7 @@ enum ClaudeUsageClient {
         do {
             process = try ProviderProcess(
                 executable: executable, arguments: arguments, environment: environment, directory: directory,
-                input: input, output: output)
+                input: input, output: output, diagnostics: diagnostics)
         } catch { throw Failure.unavailable }
         let writer = input.fileHandleForWriting
         let reader = output.fileHandleForReading
@@ -56,16 +57,25 @@ enum ClaudeUsageClient {
             try? writer.close()
             process.finish(graceMilliseconds: 100)
             try? reader.close()
+            try? diagnostics.fileHandleForReading.close()
         }
-        for descriptor in [writer.fileDescriptor, reader.fileDescriptor] {
+        for descriptor in [
+            writer.fileDescriptor, reader.fileDescriptor, diagnostics.fileHandleForReading.fileDescriptor,
+        ] {
             let flags = fcntl(descriptor, F_GETFL)
             guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) >= 0 else { throw Failure.unavailable }
         }
         guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) >= 0 else { throw Failure.unavailable }
         var transport = Transport(
-            reader: reader, writer: writer, deadline: ProcessInfo.processInfo.systemUptime + max(0, timeout))
+            reader: reader, writer: writer, diagnostics: diagnostics.fileHandleForReading,
+            deadline: ProcessInfo.processInfo.systemUptime + max(0, timeout))
         // Control requests do not enter the conversation or trigger a model response.
-        _ = try transport.request(id: "initialize", request: ["subtype": "initialize"])
+        do {
+            _ = try transport.request(id: "initialize", request: ["subtype": "initialize"])
+        } catch Failure.unavailable {
+            if transport.rejectedSafeMode() { throw Failure.unsupported }
+            throw Failure.unavailable
+        }
         let data = try transport.request(id: "usage", request: ["subtype": "get_usage", "skip_behaviors": true])
         return try parse(data, now: Date())
     }
@@ -148,14 +158,18 @@ enum ClaudeUsageClient {
     private struct Transport {
         let reader: FileHandle
         let writer: FileHandle
+        let diagnostics: FileHandle
         let deadline: TimeInterval
         private var buffer = Data()
+        private var diagnosticsOpen = true
+        private var diagnosticPrefix = Data()
         private var receivedBytes = 0
         private let maximumBytes = 2 * 1024 * 1024
 
-        init(reader: FileHandle, writer: FileHandle, deadline: TimeInterval) {
+        init(reader: FileHandle, writer: FileHandle, diagnostics: FileHandle, deadline: TimeInterval) {
             self.reader = reader
             self.writer = writer
+            self.diagnostics = diagnostics
             self.deadline = deadline
         }
 
@@ -208,18 +222,44 @@ enum ClaudeUsageClient {
             }
         }
 
-        private func wait(_ descriptor: Int32, for event: Int16) throws {
+        mutating func rejectedSafeMode() -> Bool {
+            // The child may have exited before the first write. Pick up any diagnostic already in the pipe.
+            drainDiagnostics()
+            return String(decoding: diagnosticPrefix, as: UTF8.self).split(whereSeparator: \.isNewline).contains {
+                $0.trimmingCharacters(in: .whitespaces) == "error: unknown option '--safe-mode'"
+            }
+        }
+
+        private mutating func drainDiagnostics() {
+            guard diagnosticsOpen else { return }
+            var bytes = [UInt8](repeating: 0, count: 8192)
+            var count: Int
+            repeat {
+                count = Darwin.read(diagnostics.fileDescriptor, &bytes, bytes.count)
+            } while count < 0 && errno == EINTR
+            if count > 0 {
+                diagnosticPrefix.append(contentsOf: bytes.prefix(min(count, 4096 - diagnosticPrefix.count)))
+            } else if count == 0 || errno != EAGAIN {
+                diagnosticsOpen = false
+            }
+        }
+
+        private mutating func wait(_ descriptor: Int32, for event: Int16) throws {
             while true {
                 let remaining = deadline - ProcessInfo.processInfo.systemUptime
                 guard remaining > 0 else { throw Failure.timedOut }
-                var pollDescriptor = pollfd(fd: descriptor, events: event, revents: 0)
-                let result = poll(&pollDescriptor, 1, Int32(min(remaining * 1000, 1000).rounded(.up)))
+                var descriptors = [
+                    pollfd(fd: descriptor, events: event, revents: 0),
+                    pollfd(fd: diagnosticsOpen ? diagnostics.fileDescriptor : -1, events: Int16(POLLIN), revents: 0),
+                ]
+                let result = poll(&descriptors, 2, Int32(min(remaining * 1000, 1000).rounded(.up)))
                 if result < 0 {
                     if errno == EINTR { continue }
                     throw Failure.unavailable
                 }
-                if result > 0 {
-                    guard pollDescriptor.revents & (event | Int16(POLLHUP)) != 0 else { throw Failure.unavailable }
+                if descriptors[1].revents != 0 { drainDiagnostics() }
+                if descriptors[0].revents != 0 {
+                    guard descriptors[0].revents & (event | Int16(POLLHUP)) != 0 else { throw Failure.unavailable }
                     return
                 }
             }

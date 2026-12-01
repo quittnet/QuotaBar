@@ -6,9 +6,10 @@ import Foundation
 struct ProviderProcess {
     private let pid: pid_t
 
-    init(executable: URL, arguments: [String], environment: [String: String], directory: URL, input: Pipe, output: Pipe)
-        throws
-    {
+    init(
+        executable: URL, arguments: [String], environment: [String: String], directory: URL, input: Pipe, output: Pipe,
+        diagnostics: Pipe? = nil
+    ) throws {
         var actions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
         try Self.check(posix_spawn_file_actions_init(&actions))
@@ -30,7 +31,13 @@ struct ProviderProcess {
             posix_spawn_file_actions_adddup2(&actions, input.fileHandleForReading.fileDescriptor, STDIN_FILENO))
         try Self.check(
             posix_spawn_file_actions_adddup2(&actions, output.fileHandleForWriting.fileDescriptor, STDOUT_FILENO))
-        try Self.check(posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0))
+        if let diagnostics {
+            try Self.check(
+                posix_spawn_file_actions_adddup2(
+                    &actions, diagnostics.fileHandleForWriting.fileDescriptor, STDERR_FILENO))
+        } else {
+            try Self.check(posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0))
+        }
         if #available(macOS 26.0, *) {
             try Self.check(posix_spawn_file_actions_addchdir(&actions, directory.path))
         } else {
@@ -45,6 +52,7 @@ struct ProviderProcess {
         pid = child
         try? input.fileHandleForReading.close()
         try? output.fileHandleForWriting.close()
+        try? diagnostics?.fileHandleForWriting.close()
     }
 
     private static func check(_ code: Int32) throws {

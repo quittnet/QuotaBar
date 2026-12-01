@@ -174,17 +174,17 @@ struct ClaudeUsageChecks {
         let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
         for mode in [
             "success", "interleaved", "final-eof", "partial-eof", "unsupported", "denied", "invalid", "oversized",
-            "hang", "exit",
+            "hang", "exit", "old-cli", "startup-auth", "startup-network", "noisy-stderr",
         ] {
             setenv("QUOTABAR_CLAUDE_TEST_MODE", mode, 1)
             defer { unsetenv("QUOTABAR_CLAUDE_TEST_MODE") }
-            if ["success", "interleaved", "final-eof"].contains(mode) {
+            if ["success", "interleaved", "final-eof", "noisy-stderr"].contains(mode) {
                 let live = try ClaudeUsageClient.read(executable: executable, timeout: 2)
                 precondition(live.windows.first?.remaining == 63)
             } else {
                 let failure: ClaudeUsageClient.Failure
                 switch mode {
-                case "unsupported": failure = .unsupported
+                case "unsupported", "old-cli": failure = .unsupported
                 case "invalid", "oversized", "partial-eof": failure = .invalidResponse
                 case "hang": failure = .timedOut
                 default: failure = .unavailable
@@ -453,6 +453,19 @@ struct ClaudeUsageChecks {
         ] {
             precondition(arguments.contains(flag))
         }
+        let mode = ProcessInfo.processInfo.environment["QUOTABAR_CLAUDE_TEST_MODE"]
+        let startupErrors = [
+            "old-cli": "error: unknown option '--safe-mode'",
+            "startup-auth": "error: authentication required",
+            "startup-network": "error: network unavailable",
+        ]
+        if let mode, let diagnostic = startupErrors[mode] {
+            try FileHandle.standardError.write(contentsOf: Data((diagnostic + "\n").utf8))
+            exit(1)
+        }
+        if mode == "noisy-stderr" {
+            try FileHandle.standardError.write(contentsOf: Data(repeating: 0x41, count: 128 * 1024))
+        }
         guard let first = readLine(),
             let initialize = try JSONSerialization.jsonObject(with: Data(first.utf8)) as? [String: Any]
         else { exit(1) }
@@ -465,7 +478,6 @@ struct ClaudeUsageChecks {
         precondition(request["type"] as? String == "control_request")
         let query = request["request"] as? [String: Any]
         precondition(query?["subtype"] as? String == "get_usage" && query?["skip_behaviors"] as? Bool == true)
-        let mode = ProcessInfo.processInfo.environment["QUOTABAR_CLAUDE_TEST_MODE"]
         if let record = ProcessInfo.processInfo.environment["QUOTABAR_CLAUDE_ENV_RECORD"] {
             let value = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? "<unset>"
             try Data(value.utf8).write(to: URL(fileURLWithPath: record))
