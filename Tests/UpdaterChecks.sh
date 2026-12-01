@@ -27,11 +27,39 @@ import Foundation
 @main enum UpdateCheck {
     @MainActor static func main() {
         let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
         let root = URL(fileURLWithPath: Bundle.main.infoDictionary!["QuotaBarTestRoot"] as! String)
         let build = Bundle.main.infoDictionary!["CFBundleVersion"] as! String
         try! Data(String(ProcessInfo.processInfo.processIdentifier).utf8).write(to: root.appendingPathComponent("pid"))
         try! Data(build.utf8).write(to: root.appendingPathComponent("launched-" + build))
+        let scheduled = build == "1" && FileManager.default.fileExists(atPath: root.appendingPathComponent("scheduled").path)
+        let sparkleDefaults = UserDefaults(suiteName: Bundle.main.infoDictionary!["SUDefaultsDomain"] as! String)!
+        sparkleDefaults.set(scheduled, forKey: "SUEnableAutomaticChecks")
+        if scheduled {
+            app.setActivationPolicy(.accessory)
+            let preferences = UserDefaults(suiteName: root.appendingPathComponent("app-preferences").path)!
+            preferences.set("codex", forKey: "providerSelection")
+            let delegate = AppDelegate(
+                resetStore: UsageResets(file: root.appendingPathComponent("pending")),
+                defaults: preferences, monitorNetwork: false,
+                readCodex: { _ in QuotaReading(fetchedAt: Date(), windows: []) })
+            app.delegate = delegate
+            // Open the same menu bar button as a user once Sparkle discovers the scheduled release.
+            // The external UI driver must then find and press the production reminder in the dropdown.
+            Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { timer in
+                MainActor.assumeIsolated {
+                    guard UpdateController.shared.pendingUpdateVersion == "0.0.2",
+                        let button = delegate.item?.button, button.window?.screen != nil
+                    else { return }
+                    precondition(app.activationPolicy() == .accessory && !delegate.dropdown.isVisible)
+                    precondition(!app.windows.contains { $0.isVisible && $0.title == "Software Update" })
+                    timer.invalidate()
+                    button.performClick(nil)
+                }
+            }
+            withExtendedLifetime(delegate) { app.run() }
+            return
+        }
+        app.setActivationPolicy(.regular)
         UpdateController.shared.start()
         if FileManager.default.fileExists(atPath: root.appendingPathComponent("stress").path) {
             for enabled in [true, false, true, false] {
@@ -55,10 +83,19 @@ SWIFT
 mkdir -p "${root}/feed" "${root}/installed"
 if [ "${QUOTABAR_STRESS:-0}" = 1 ]; then touch "${root}/stress"; fi
 python3 -u - "${root}" <<'PY' > "${root}/http.log" 2>&1 &
-import http.server, pathlib, sys
+import http.server, pathlib, sys, time
 root=pathlib.Path(sys.argv[1])
-handler=lambda *args,**kwargs: http.server.SimpleHTTPRequestHandler(*args,directory=str(root/'feed'),**kwargs)
-server=http.server.ThreadingHTTPServer(('127.0.0.1',0),handler)
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(root/'feed'), **kwargs)
+
+    def do_GET(self):
+        # Deliver the scheduled release after Sparkle's three-second launch-time immediate-focus window.
+        if self.path.split('?', 1)[0] == '/appcast.xml' and (root/'scheduled').exists():
+            time.sleep(5)
+        super().do_GET()
+
+server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
 (root/'port').write_text(str(server.server_address[1]))
 server.serve_forever()
 PY
@@ -69,9 +106,14 @@ for _ in $(seq 1 50); do
 done
 test -f "${root}/port"
 port=$(cat "${root}/port")
-xcrun swiftc -module-cache-path "${root}/modules" -parse-as-library \
+set --
+for source in Sources/*.swift; do
+    if [ "${source}" != Sources/Main.swift ]; then set -- "$@" "${source}"; fi
+done
+target_arch=$(uname -m)
+xcrun swiftc -module-cache-path "${root}/modules" -parse-as-library -target "${target_arch}-apple-macosx14.0" \
     -F "${sparkle}" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \
-    Sources/Updater.swift "${root}/Main.swift" -o "${root}/QuotaBarUpdateCheck"
+    "$@" "${root}/Main.swift" -o "${root}/QuotaBarUpdateCheck"
 for build in 1 2; do
     app="${root}/build-${build}/QuotaBar Update Check.app"
     mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Frameworks"
@@ -100,6 +142,18 @@ on run argv
     tell application "System Events"
         tell first application process whose unix id is (item 1 of argv as integer)
             if item 2 of argv is "read" then return value of every static text of window 1
+            if item 2 of argv is "reminder" then
+                set reminderTitle to "Update to QuotaBar 0.0.2…"
+                repeat with candidate in (entire contents of window "QuotaBar")
+                    if role of candidate is "AXButton" then
+                        if name of candidate is reminderTitle or description of candidate is reminderTitle then
+                            perform action "AXPress" of candidate
+                            return
+                        end if
+                    end if
+                end repeat
+                error "The versioned update reminder was missing from the usage dropdown."
+            end if
             click button (item 2 of argv) of window 1
         end tell
     end tell
@@ -141,14 +195,23 @@ launch_old() {
     fi
     ditto --norsrc "${root}/build-1/QuotaBar Update Check.app" "${root}/installed/QuotaBar Update Check.app"
     mkdir -p "${root}/profile"
-    open -n --env "CFFIXED_USER_HOME=${root}/profile" --env "HOME=${root}/profile" "${root}/installed/QuotaBar Update Check.app"
+    if [ -f "${root}/scheduled" ]; then
+        open -g -n --env "CFFIXED_USER_HOME=${root}/profile" --env "HOME=${root}/profile" \
+            --env "CODEX_HOME=${root}/profile/codex" "${root}/installed/QuotaBar Update Check.app"
+        click reminder
+        rm "${root}/scheduled"
+    else
+        open -n --env "CFFIXED_USER_HOME=${root}/profile" --env "HOME=${root}/profile" "${root}/installed/QuotaBar Update Check.app"
+    fi
     wait_for "${2:-new version}"
 }
 assert_installed_build() {
     actual=$(plutil -extract CFBundleVersion raw "${root}/installed/QuotaBar Update Check.app/Contents/Info.plist")
     test "${actual}" = "$1"
 }
+touch "${root}/scheduled"
 launch_old valid
+printf 'Opened the scheduled update from the accessory app dropdown.\n'
 click 'Install Update'
 wait_for 'Ready to Install'
 click 'Install and Relaunch'

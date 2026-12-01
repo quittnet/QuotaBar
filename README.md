@@ -67,7 +67,7 @@ From the source directory, run `./check.sh --stress` on an Apple Silicon Mac. It
 
 ## App updates
 
-Open the dropdown and choose **Settings → More → Check for Updates…**. If a newer release is available, choose **Install Update**, then **Install and Relaunch** when prompted. QuotaBar verifies the signed update feed and download before installing. You can enable **Automatically Check for Updates** to receive notifications. Usage refresh and ⌘R only refresh your usage.
+Open the dropdown and choose **Settings → More → Check for Updates…**. If a newer release is available, choose **Install Update**, then **Install and Relaunch** when prompted. QuotaBar verifies the signed update feed and download before installing. Enable **Automatically Check for Updates** in the same Settings tab to check in the background. When QuotaBar defers the update window, open the menu bar dropdown and click **Update to QuotaBar _version_…** to see the release. Usage refresh and ⌘R only refresh your usage.
 
 Users on v1.7.5 or earlier must download the first updater-enabled release manually. Move it to Applications and follow the first-launch instructions above. Subsequent updates use the installed app. [QuotaBar releases](https://github.com/quittnet/QuotaBar/releases)
 
@@ -97,7 +97,7 @@ Run `./check.sh --stress-gui` separately in a dedicated macOS graphical session 
 
 Run `./check.sh --update-stress` for window-free updater tests. It exercises QuotaBar’s update reminders and checks Sparkle against disposable signed feeds on localhost. Native hosts also check that a host linked to the pinned framework launches, and that macOS refuses to load a differently signed framework under the library load constraint. The refusal is checked with a runtime load so it does not leave a crash report. The first run may download the pinned Sparkle toolset.
 
-Run `./Tests/UpdaterChecks.sh` in a logged-in macOS session with Accessibility access for the test runner. It uses disposable apps, a local feed, and a temporary signing key to test installation, relaunch, and rejection of an altered update.
+Run `./Tests/UpdaterChecks.sh` in a logged-in macOS session with Accessibility access for the test runner. It serves a signed feed on localhost to a disposable accessory app, opens the scheduled update from the usage dropdown, and checks installation, relaunch, and rejection of altered updates.
 
 Run `./check.sh --timing` in a logged-in macOS session for a three-minute test with isolated histories and simulated readings. It checks automatic updates with the dropdown closed, a network failure, and recovery on a wake notification.
 
