@@ -395,7 +395,9 @@ enum CoreChecks {
         }
 
         for (scenario, expected) in [
-            ("quotaSignedOut", QuotaError.signInRequired), ("quotaApiKey", .subscriptionRequired),
+            ("quotaSignedOut", QuotaError.signInRequired), ("quotaApiKey", .subscriptionRequired(.apiKey)),
+            ("quotaBedrock", .subscriptionRequired(.amazonBedrock)), ("quotaGCP", .subscriptionRequired(.gcp)),
+            ("quotaFutureAccount", .requestFailed),
             ("quotaMissingIdentityField", .requestFailed), ("quotaRejected", .requestFailed),
             ("quotaUnknownIdentity", .requestFailed),
             ("quotaStall", .timedOut), ("quotaDropped", .transportFailed), ("quotaMalformed", .invalidResponse),
@@ -546,8 +548,8 @@ enum CoreChecks {
             case "account/rateLimits/read":
                 let params = request["params"] as? [String: Any]
                 switch scenario {
-                case "quotaSignedOut", "quotaApiKey", "quotaRejected", "quotaUnknownIdentity",
-                    "quotaMissingIdentityField":
+                case "quotaSignedOut", "quotaApiKey", "quotaBedrock", "quotaGCP", "quotaFutureAccount",
+                    "quotaRejected", "quotaUnknownIdentity", "quotaMissingIdentityField":
                     try reply(#"{"id":2,"error":{"code":-32603,"message":"Provider request failed"}}"#)
                 case "quotaFinalEOF", "quotaPartialEOF", "quotaUnrelatedEOF":
                     let final: String
@@ -602,6 +604,14 @@ enum CoreChecks {
                     try reply(#"{"id":3,"result":{"requiresOpenaiAuth":true}}"#)
                 case "quotaApiKey":
                     try reply(#"{"id":3,"result":{"account":{"type":"apiKey"}}}"#)
+                case "quotaBedrock":
+                    try reply(
+                        #"{"id":3,"result":{"account":{"type":"amazonBedrock","usesCodexManagedCredentials":false}}}"#
+                    )
+                case "quotaGCP":
+                    try reply(#"{"id":3,"result":{"account":{"type":"gcp"}}}"#)
+                case "quotaFutureAccount":
+                    try reply(#"{"id":3,"result":{"account":{"type":"futureAccount"}}}"#)
                 case "quotaUnknownIdentity":
                     try reply(#"{"id":3,"error":{"code":-32603,"message":"Account unavailable"}}"#)
                 case "otherUser":

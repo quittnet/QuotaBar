@@ -1178,7 +1178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let transientCodexFailure: Bool
                 switch error as? QuotaError {
                 case .signInRequired?, .subscriptionRequired?:
-                    // A verified sign-out or API-key session ends the previous subscription account.
+                    // A verified sign-out or non-subscription session ends the previous subscription account.
                     state.reading = nil
                     state.restrictionUnconfirmed = false
                     resets.clearUnverifiedBalanceNotice(for: nil)

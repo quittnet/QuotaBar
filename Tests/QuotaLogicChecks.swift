@@ -873,7 +873,11 @@ struct QuotaLogicChecks {
     }
 
     static func checkResetNoticeOnSignOut() async throws {
-        for error in [QuotaError.signInRequired, .subscriptionRequired, .transportFailed] {
+        for (error, status) in [
+            (QuotaError.signInRequired, "Sign in"), (.subscriptionRequired(.apiKey), "API key"),
+            (.subscriptionRequired(.amazonBedrock), "Amazon Bedrock"), (.subscriptionRequired(.gcp), "Google Cloud"),
+            (.transportFailed, "connection closed"),
+        ] {
             let suite = testPreferencesDomain()
             let defaults = UserDefaults(suiteName: suite)!
             defer { defaults.removePersistentDomain(forName: suite) }
@@ -881,12 +885,13 @@ struct QuotaLogicChecks {
             defaults.set(["first-user"], forKey: "restrictedCodexAccounts")
             let store = UsageResets(file: URL(fileURLWithPath: suite + ".reset"))
             let failure = OSAllocatedUnfairLock<QuotaError?>(initialState: nil)
+            let now = Date()
             let app = AppDelegate(
-                resetStore: store, defaults: defaults, monitorNetwork: false,
+                resetStore: store, defaults: defaults, monitorNetwork: false, quotaNow: { now },
                 readCodex: { _ in
                     if let error = failure.withLock({ $0 }) { throw error }
                     return QuotaReading(
-                        fetchedAt: Date(), windows: [.init(minutes: 300, remaining: 31, resetsAt: nil)],
+                        fetchedAt: now, windows: [.init(minutes: 300, remaining: 31, resetsAt: nil)],
                         resetCredits: .init(availableCount: 2), resetCountOnlyFingerprint: "first-user")
                 })
             func settle() async throws {
@@ -907,6 +912,9 @@ struct QuotaLogicChecks {
             try await settle()
             let panel = app.makePanel()
             let sameAccountMayRemain = error == .transportFailed
+            precondition(panel.failure?.contains(status) == true)
+            let delay = sameAccountMayRemain ? 5 : QuotaDisplay.refreshInterval
+            precondition(app.nextRefreshDate == now.addingTimeInterval(delay))
             precondition((panel.resetNotice != nil) == sameAccountMayRemain)
             precondition((panel.display.reading != nil) == sameAccountMayRemain)
             precondition(

@@ -348,17 +348,30 @@ struct ProviderCLIPaths {
     }
 }
 
-enum QuotaError: LocalizedError {
+enum QuotaError: LocalizedError, Equatable {
+    enum NonSubscriptionAccount: String {
+        case apiKey, amazonBedrock, gcp
+
+        var name: String {
+            switch self {
+            case .apiKey: "an API key"
+            case .amazonBedrock: "Amazon Bedrock"
+            case .gcp: "Google Cloud"
+            }
+        }
+    }
+
     case codexNotFound, launchFailed, transportFailed, timedOut, invalidResponse, requestFailed, quotaUnavailable
 
-    case signInRequired, subscriptionRequired
+    case signInRequired
+    case subscriptionRequired(NonSubscriptionAccount)
 
     var errorDescription: String? {
         switch self {
         case .signInRequired:
             "Sign in to Codex with ChatGPT, then click Refresh."
-        case .subscriptionRequired:
-            "Codex is using an API key. Sign in with ChatGPT to see subscription limits."
+        case .subscriptionRequired(let account):
+            "Codex is using \(account.name). Sign in with ChatGPT to see subscription limits."
         case .codexNotFound:
             "Choose your installed Codex CLI or install it and sign in."
         case .launchFailed:
@@ -645,7 +658,9 @@ private struct CodexTransport {
         do {
             try send(#"{"id":3,"method":"account/read","params":{}}"#)
             let identity: AccountIdentityResponse = try receive(id: 3, timeout: .seconds(2))
-            if identity.account?.type == "apiKey" { return .subscriptionRequired }
+            if let type = identity.account?.type, let account = QuotaError.NonSubscriptionAccount(rawValue: type) {
+                return .subscriptionRequired(account)
+            }
             if identity.account == nil && identity.requiresOpenaiAuth == true { return .signInRequired }
         } catch {
             // A failed identity check cannot establish that the user signed out.
