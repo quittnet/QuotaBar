@@ -318,20 +318,10 @@ struct Dashboard: View {
     }
 
     private var detailsDisclosure: some View {
-        DisclosureGroup(
-            isExpanded: Binding(get: { detailsExpanded }, set: setDetailsExpanded)
-        ) {
-            EmptyView()
-        } label: {
-            Text("Details")
-                .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture { setDetailsExpanded(!detailsExpanded) }
-        }
-        .transaction {
-            $0.animation = nil
-            $0.disablesAnimations = true
-        }
+        Color.clear
+            .frame(height: 22)
+            .overlay(DetailsDisclosureSlot())
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder private var detailsProviderPicker: some View {

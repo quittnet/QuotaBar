@@ -1641,16 +1641,56 @@ enum MenuChecks {
         precondition(expanded.height > compact.height && abs(expanded.maxY - compact.maxY) <= 1)
         precondition(host.rootView.detailsExpanded)
 
-        host.rootView.setDetailsExpanded(false)
-        checkContentFits(host, in: dropdown)
-        precondition(dropdown.frame.size == compact.size && !host.rootView.detailsExpanded)
-        checkPanelAnchor(dropdown, under: button)
-        precondition(footer.frame.minY == footerFrame.minY && footer.frame.width == footerFrame.width)
-        host.rootView.setDetailsExpanded(true)
-        precondition(host.rootView.detailsExpanded)
-        checkContentFits(host, in: dropdown)
-        precondition(dropdown.frame.size == expanded.size && footer.frame == footerFrame)
-        checkPanelAnchor(dropdown, under: button)
+        func disclosureElement() -> NSButton {
+            var elements: [NSButton] = []
+            func visit(_ node: AnyObject) {
+                if node.accessibilityIdentifier?() == "details-disclosure", let button = node as? NSButton {
+                    elements.append(button)
+                }
+                for child in node.accessibilityChildren?() ?? [] { visit(child as AnyObject) }
+            }
+            visit(dropdown)
+            precondition(elements.count == 1, "Usage must expose one Details disclosure.")
+            return elements[0]
+        }
+        let disclosure = disclosureElement()
+        precondition(disclosure.accessibilityRole() == .disclosureTriangle && disclosure.isAccessibilityExpanded())
+        precondition(dropdown.makeFirstResponder(disclosure) && dropdown.firstResponder === disclosure)
+        func checkTabNavigation() {
+            guard NSApp.isFullKeyboardAccessEnabled else { return }
+            sendKey("\t", code: 48, to: dropdown, in: .shared)
+            precondition(dropdown.firstResponder !== disclosure)
+            sendKey("\u{19}", code: 48, modifiers: .shift, to: dropdown, in: .shared)
+            precondition(dropdown.firstResponder === disclosure)
+        }
+        for keyboard in [true, false] {
+            func activate() {
+                if keyboard {
+                    sendKey(" ", code: 49, to: dropdown, in: .shared)
+                } else {
+                    // VoiceOver invokes this action on the element it already holds.
+                    precondition(disclosure.accessibilityPerformPress())
+                }
+            }
+            activate()
+            precondition(dropdown.firstResponder === disclosure && disclosureElement() === disclosure)
+            precondition(!disclosure.isAccessibilityExpanded() && !host.rootView.detailsExpanded)
+            checkContentFits(host, in: dropdown)
+            precondition(dropdown.frame.size == compact.size && footer.frame.contains(disclosure.frame))
+            checkPanelAnchor(dropdown, under: button)
+            precondition(footer.frame.minY == footerFrame.minY && footer.frame.width == footerFrame.width)
+
+            checkTabNavigation()
+            activate()
+            precondition(dropdown.firstResponder === disclosure && disclosureElement() === disclosure)
+            precondition(disclosure.isAccessibilityExpanded() && host.rootView.detailsExpanded)
+            checkContentFits(host, in: dropdown)
+            precondition(dropdown.frame.size == expanded.size && footer.frame == footerFrame)
+            precondition(disclosure.frame.minY >= footer.frame.maxY && !disclosure.frame.isEmpty)
+            checkPanelAnchor(dropdown, under: button)
+            checkTabNavigation()
+        }
+        print("Keyboard and accessibility presses preserved the Details disclosure and its focus across both layouts.")
         print("The refresh and settings footer stayed pinned while Details expanded and collapsed.")
         print("Details expanded all secondary information together and restored the compact panel geometry.")
     }

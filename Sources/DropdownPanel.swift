@@ -1,12 +1,32 @@
 import AppKit
 import SwiftUI
 
+/// SwiftUI lays out the button's two possible locations. AppKit keeps its responder and AX element mounted.
+struct DetailsDisclosureSlot: NSViewRepresentable {
+    final class Slot: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            (window as? DropdownPanel)?.placeDisclosure(in: self)
+        }
+
+        override func layout() {
+            super.layout()
+            (window as? DropdownPanel)?.placeDisclosure(in: self)
+        }
+    }
+
+    func makeNSView(context: Context) -> Slot { Slot() }
+    func updateNSView(_ view: Slot, context: Context) {}
+}
+
 @MainActor
 final class DropdownPanel: NSPanel {
     private let dashboard: NSHostingController<Dashboard>
     private var settingsDashboard: NSHostingController<Dashboard>?
     private let body = NSView()
     private let footer: NSHostingView<AnyView>
+    private let disclosure = NSButton(title: "Details", target: nil, action: nil)
+    private weak var disclosureSlot: DetailsDisclosureSlot.Slot?
     private weak var anchor: NSStatusBarButton?
     private var anchorObservers: [NSObjectProtocol] = []
     private var fittedScreenSize: NSSize?
@@ -54,6 +74,17 @@ final class DropdownPanel: NSPanel {
         container.addChild(dashboard)
         surface.addSubview(body)
         surface.addSubview(footer)
+        disclosure.isBordered = false
+        disclosure.alignment = .left
+        disclosure.imagePosition = .imageLeading
+        disclosure.imageHugsTitle = true
+        disclosure.target = self
+        disclosure.action = #selector(toggleDetails)
+        disclosure.setAccessibilityIdentifier("details-disclosure")
+        disclosure.setAccessibilityLabel("Details")
+        disclosure.setAccessibilityRole(.disclosureTriangle)
+        disclosure.isHidden = true
+        surface.addSubview(disclosure)
         body.addSubview(dashboard.view)
         contentViewController = container
     }
@@ -216,6 +247,39 @@ final class DropdownPanel: NSPanel {
             dashboard.view.frame = body.bounds
         }
         if renderer !== dashboard { renderer.view.frame = dashboard.view.frame }
+        disclosure.isHidden = !showsFooter
+        if showsFooter {
+            let expanded = dashboard.rootView.detailsExpanded
+            let host = expanded ? dashboard.view : footer
+            host.layoutSubtreeIfNeeded()
+            if let disclosureSlot { placeDisclosure(in: disclosureSlot) }
+            if disclosure.image == nil || disclosure.isAccessibilityExpanded() != expanded {
+                let symbol = expanded ? "chevron.down" : "chevron.right"
+                let config = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+                disclosure.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(config)
+                disclosure.setAccessibilityExpanded(expanded)
+                disclosure.setAccessibilityValue(NSNumber(value: expanded))
+                recalculateKeyViewLoop()
+                NSAccessibility.post(element: disclosure, notification: .valueChanged)
+            }
+        }
+    }
+
+    fileprivate func placeDisclosure(in slot: DetailsDisclosureSlot.Slot) {
+        let model = dashboard.rootView
+        let host = model.detailsExpanded ? dashboard.view : footer
+        guard model.page == .usage, slot.window === self, slot.isDescendant(of: host) else { return }
+        disclosureSlot = slot
+        // Keep the hit target in the scaled body's coordinates on smaller screens.
+        disclosure.frame = slot.convert(slot.bounds, to: contentView)
+        disclosure.bounds.size = slot.bounds.size
+    }
+
+    @objc private func toggleDetails() {
+        let model = dashboard.rootView
+        guard isVisible, model.page == .usage, model.isPresented else { return }
+        model.setDetailsExpanded(!model.detailsExpanded)
     }
 
     private func place(size: NSSize, at geometry: AnchorGeometry) {
@@ -255,6 +319,7 @@ final class DropdownPanel: NSPanel {
         dashboard.view.isHidden = true
         dashboard.rootView = inactive
         footer.rootView = AnyView(EmptyView())
+        disclosure.isHidden = true
         onDismiss?()
     }
 
