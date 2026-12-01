@@ -19,6 +19,7 @@ struct TokenChecks {
         try overlappingHistoryRoots(now: now, calendar: calendar)
         try reconcileCounters(in: root.appendingPathComponent("reconcile"), now: now, calendar: calendar)
         try costAttribution(in: root.appendingPathComponent("cost"), now: now, calendar: calendar)
+        try zeroCounters(in: root.appendingPathComponent("zero-counters"), now: now, calendar: calendar)
         try legacyForkDates(in: root.appendingPathComponent("legacy-fork"), now: now, calendar: calendar)
         try compressedLimits(in: root.appendingPathComponent("limits"), now: now, calendar: calendar)
         try cacheLifecycle(in: root.appendingPathComponent("cache-lifecycle"), now: now, calendar: calendar)
@@ -480,6 +481,32 @@ struct TokenChecks {
         _ date: String, cumulative: Int64, last: Int64, estimated: Bool = false, ordinal: Int = 0
     ) -> String {
         #"{"timestamp":"\#(date)","ordinal":\#(ordinal),"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":\#(cumulative)},"last_token_usage":{"input_tokens":\#(estimated ? 0 : last),"output_tokens":0,"total_tokens":\#(last)}}}}"#
+    }
+
+    private static func zeroCounters(in root: URL, now: Date, calendar: Calendar) throws {
+        let sessions = root.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let log = sessions.appendingPathComponent("child.jsonl")
+        let cache = root.appendingPathComponent("history.json")
+        let stamp = "2026-11-18T06:00:00Z"
+        let rows = [
+            metadata("child", parent: "parent", inheritedUntil: 2),
+            counter(stamp, cumulative: 0, last: 0, ordinal: 1),
+            counter(stamp, cumulative: 80, last: 80, estimated: true, ordinal: 2),
+            counter(stamp, cumulative: 80, last: 0, estimated: true, ordinal: 3),
+            counter("2026-11-19T06:00:00Z", cumulative: 0, last: 0, ordinal: 4),
+            counter(stamp, cumulative: 0, last: 0, ordinal: 5),
+        ]
+        try rows.joined(separator: "\n").write(to: log, atomically: true, encoding: .utf8)
+        let history = TokenHistory(home: root, cacheURL: cache, calendar: calendar)
+        try expect(history, now: now, all: 0, month: 0, week: 0, today: 0, retained: false)
+        try append("\n", to: log)
+        try expect(history, now: now, all: 0, month: 0, week: 0, today: 0)
+        // Existing cache entries retain the zero totals and the estimate flag.
+        var bytes = 0
+        let restarted = TokenHistory(home: root, cacheURL: cache, calendar: calendar) { bytes += $0 }
+        try expect(restarted, now: now, all: 0, month: 0, week: 0, today: 0)
+        precondition(bytes == 0)
     }
 
     private static func legacyForkDates(in root: URL, now: Date, calendar: Calendar) throws {

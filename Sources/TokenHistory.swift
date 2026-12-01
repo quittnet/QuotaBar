@@ -614,9 +614,14 @@ final class TokenHistory {
                     }
                     continue
                 }
-                // Context estimates can change both counts without proving spend.
-                guard let sample = event.counter, !sample.estimated else { continue }
+                guard let sample = event.counter else { continue }
                 let last = sample.last
+                // A zero counter confirms retained history even when its input and output are both zero.
+                if event.total == 0, last == 0, !future, !sample.inherited {
+                    hasRetainedUsage = true
+                }
+                // Context estimates can change both counts without proving spend.
+                guard !sample.estimated else { continue }
                 if let counter, event.total < counter { generation += 1 }
                 if future {
                     // A clock correction can put a later row back before the cutoff. Keep the
@@ -629,9 +634,6 @@ final class TokenHistory {
                         pending.removeAll(keepingCapacity: true)
                     }
                     continue
-                }
-                if event.total == 0, last == 0, !sample.inherited {
-                    hasRetainedUsage = true
                 }
                 let matched = pending.contains { $0.tokens == last }
                 // Inline legacy forks can replay the parent prefix with fresh rollout timestamps.
