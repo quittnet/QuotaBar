@@ -109,8 +109,10 @@ if [ "${1:-}" = "--stress-gui" ]; then
     echo 'Checking first-launch onboarding with missing provider CLIs.'
     compile_app_check Tests/OnboardingChecks.swift "${checks_dir}/onboarding"
     mkdir -p "${checks_dir}/profile" "${checks_dir}/codex/sessions" "${checks_dir}/claude/projects"
-    CFFIXED_USER_HOME="${checks_dir}/profile" CODEX_HOME="${checks_dir}/codex" CLAUDE_CONFIG_DIR="${checks_dir}/claude" \
-        "${checks_dir}/onboarding" "${checks_dir}"
+    for onboarding_start in closed settings help; do
+        CFFIXED_USER_HOME="${checks_dir}/profile" CODEX_HOME="${checks_dir}/codex" CLAUDE_CONFIG_DIR="${checks_dir}/claude" \
+            "${checks_dir}/onboarding" "${checks_dir}" "${onboarding_start}"
+    done
     echo 'Checking installation, relaunch, and rejection of tampered updates.'
     ./Tests/UpdaterChecks.sh
     echo 'All graphical stress checks passed.'

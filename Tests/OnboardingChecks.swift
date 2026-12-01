@@ -3,9 +3,11 @@ import Foundation
 
 private final class ProviderFixture: @unchecked Sendable {
     private let lock = NSLock()
+    let initialReads = DispatchGroup()
     private var available = false
     func install() { lock.withLock { available = true } }
     func read(_ provider: UsageProvider) throws -> QuotaReading {
+        precondition(initialReads.wait(timeout: .now() + 20) == .success, "Initial navigation timed out")
         guard lock.withLock({ available }) else {
             if provider == .claude { throw ClaudeUsageClient.Failure.notInstalled }
             throw QuotaError.codexNotFound
@@ -29,6 +31,14 @@ struct OnboardingChecks {
         let suite = testPreferencesDomain()
         let defaults = UserDefaults(suiteName: suite)!
         let fixture = ProviderFixture()
+        let coveringPage: Dashboard.Page?
+        switch CommandLine.arguments.dropFirst(2).first {
+        case "settings": coveringPage = .settings
+        case "help": coveringPage = .help
+        case "closed", nil: coveringPage = nil
+        default: preconditionFailure("Unexpected initial page")
+        }
+        if coveringPage != nil { fixture.initialReads.enter() }
         let testButton = NSStatusBarButton(frame: NSRect(x: 0, y: 0, width: 48, height: 22))
         let anchorWindow = TestAnchorWindow(
             contentRect: testButton.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -48,6 +58,7 @@ struct OnboardingChecks {
             redeem: { _ in preconditionFailure("Unexpected reset") })
         app.delegate = controller
         var refreshed = false
+        var openedCoveringPage = false
         let deadline = ProcessInfo.processInfo.systemUptime + 20
         let timer = Timer(timeInterval: 0.05, repeats: true) { _ in
             MainActor.assumeIsolated {
@@ -56,12 +67,40 @@ struct OnboardingChecks {
                     ProcessInfo.processInfo.systemUptime < deadline, "Missing CLI onboarding or recovery timed out")
                 guard let button = controller.item?.button else { return }
                 if !refreshed {
+                    if let coveringPage, !openedCoveringPage {
+                        guard button.window?.screen != nil else { return }
+                        controller.handleClick(on: button, at: nil)
+                        controller.dashboard.rootView.selectPage(.settings)
+                        if coveringPage == .help { controller.dashboard.rootView.selectPage(.help) }
+                        precondition(
+                            controller.dropdown.isVisible && controller.dashboard.rootView.page == coveringPage)
+                        openedCoveringPage = true
+                        fixture.initialReads.leave()
+                    }
                     guard controller.dropdown.isVisible else { return }
                     let summaries = controller.dashboard.rootView.summaries
                     guard
                         summaries.count == 2
                             && summaries.allSatisfy({ $0.missingCLI && !$0.display.hasCurrentPercentage })
                     else { return }
+                    if let coveringPage {
+                        precondition(controller.dashboard.rootView.page == coveringPage)
+                        precondition(!defaults.bool(forKey: "didPresentCLISetup"))
+                        if coveringPage == .settings {
+                            controller.dropdown.cancelOperation(nil)
+                        } else {
+                            guard button.window?.screen != nil else { return }
+                            controller.dropdown.dismiss()
+                            precondition(!defaults.bool(forKey: "didPresentCLISetup"))
+                            controller.handleClick(on: button, at: nil)
+                        }
+                        precondition(controller.dropdown.isVisible && controller.dashboard.rootView.page == .usage)
+                        precondition(defaults.bool(forKey: "didPresentCLISetup"))
+                        defaults.removePersistentDomain(forName: suite)
+                        print("Returning from \(coveringPage) presented the previously unseen CLI setup.")
+                        app.terminate(nil)
+                        return
+                    }
                     precondition(defaults.bool(forKey: "didPresentCLISetup"))
                     let active = controller.provider
                     let mode = controller.percentageMode
