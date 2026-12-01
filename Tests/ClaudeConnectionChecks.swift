@@ -5,6 +5,14 @@ import Foundation
 @main
 struct ClaudeConnectionChecks {
     static func main() throws {
+        let args = CommandLine.arguments
+        if args.count == 4, args[1] == "--interrupt-disconnect" {
+            let stop: ClaudeSettingsCommit.Stage = args[3] == "backup" ? .cleanup : .stagedCleanup
+            try ClaudeConnection.disconnect(directory: URL(fileURLWithPath: args[2])) { stage in
+                if stage == stop { _exit(86) }
+            }
+            preconditionFailure("Disconnect missed its interruption point")
+        }
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("QuotaBar-connection-" + UUID().uuidString)
         defer { try? files.removeItem(at: root) }
@@ -1072,6 +1080,40 @@ struct ClaudeConnectionChecks {
         let restored = Data(original.replacingOccurrences(of: "light", with: "dark").utf8)
         try check(try Data(contentsOf: editedSettings) == restored)
         try check(try files.contentsOfDirectory(atPath: reselected.path) == ["settings.json"])
+
+        // Exit without unwinding the removal transaction or running any in-process rollback.
+        for point in ["backup", "all"] {
+            try Data(original.utf8).write(to: editedSettings)
+            try ClaudeConnection.connect(directory: reselected, executable: executable)
+            let child = Process()
+            child.executableURL = Bundle.main.executableURL
+            child.arguments = ["--interrupt-disconnect", reselected.path, point]
+            try child.run()
+            child.waitUntilExit()
+            precondition(child.terminationReason == .exit && child.terminationStatus == 86)
+            precondition(ClaudeConnection.canDisconnect(directory: reselected))
+            precondition(!files.fileExists(atPath: backup.path))
+            try edited.write(to: editedSettings, options: .atomic)
+            if point == "backup" {
+                let standalone = Process()
+                standalone.executableURL = URL(fileURLWithPath: "/bin/bash")
+                standalone.arguments = [reselected.appendingPathComponent(".quotabar/uninstall.sh").path]
+                try standalone.run()
+                standalone.waitUntilExit()
+                precondition(standalone.terminationStatus == 0)
+            } else {
+                let replacement = Data("independent edit".utf8)
+                try replacement.write(to: backup, options: .atomic)
+                try mustFail { try ClaudeConnection.disconnect(directory: reselected) }
+                try check(try Data(contentsOf: backup) == replacement)
+                try files.removeItem(at: backup)
+                try ClaudeConnection.disconnect(directory: reselected)
+            }
+            try check(try Data(contentsOf: editedSettings) == restored)
+            try check(try files.contentsOfDirectory(atPath: reselected.path) == ["settings.json"])
+        }
+        try ClaudeConnection.connect(directory: reselected, executable: executable)
+        precondition(ClaudeConnection.isConfigured(directory: reselected))
 
         let changedDuringCleanup = root.appendingPathComponent("cleanup-edit")
         try ClaudeConnection.connect(directory: changedDuringCleanup, executable: executable)

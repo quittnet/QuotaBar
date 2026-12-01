@@ -291,11 +291,65 @@ enum ClaudeConnection {
         try legacy.remove()
     }
 
+    // The token in state.json identifies every staged name across process restarts.
+    // Keep the record at its normal path until all staged files have been released.
+    private final class CleanupFiles {
+        let prefix: String
+        var staged: [(original: URL, saved: URL)] = []
+
+        init(_ token: UUID) {
+            prefix = ".quotabar-disconnect-" + token.uuidString + "-"
+        }
+
+        func destination(for url: URL) -> URL {
+            url.deletingLastPathComponent().appendingPathComponent(prefix + url.lastPathComponent)
+        }
+
+        func recover(in directory: URL, root: URL) throws {
+            let managed = ["statusline.sh", "previous-settings.json", "uninstall.sh", helperName]
+            for parent in [root, directory] {
+                let names = try FileManager.default.contentsOfDirectory(atPath: parent.path)
+                for name in names where name.hasPrefix(prefix) {
+                    let original = String(name.dropFirst(prefix.count))
+                    let recognized =
+                        parent == root
+                        ? managed.contains(original)
+                        : original == ".quotabar-connection.lock" || isLegacyBackup(original)
+                    if recognized {
+                        staged.append((parent.appendingPathComponent(original), parent.appendingPathComponent(name)))
+                    }
+                }
+            }
+            try restore()
+        }
+
+        func restore() throws {
+            var conflicts: [String] = []
+            for file in staged.reversed() {
+                if renamex_np(file.saved.path, file.original.path, UInt32(RENAME_EXCL)) != 0 {
+                    conflicts.append(file.original.path + " (saved at " + file.saved.path + ")")
+                }
+            }
+            staged.removeAll()
+            if !conflicts.isEmpty {
+                throw SetupError(
+                    message: "Review the files changed during Claude disconnect at " + conflicts.joined(separator: "\n")
+                )
+            }
+        }
+
+        func discard() throws {
+            for file in staged {
+                guard unlink(file.saved.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            }
+        }
+    }
+
     private struct LegacyFiles {
         var files: [(url: URL, identity: stat, checksum: String?)] = []
         var original: Data?
 
-        func remove(removals: ClaudeSettingsCommit.Removals? = nil) throws {
+        func remove(removals: CleanupFiles? = nil) throws {
             for file in files {
                 let expected: Data
                 if let checksum = file.checksum {
@@ -313,13 +367,17 @@ enum ClaudeConnection {
 
     // Older versions created a private UUID-named backup before each settings edit.
     // Only claim valid JSON files with that exact shape, owner and mode alongside a verified installation.
-    private static func legacyFiles(_ directory: URL, root: URL, original: String?) throws -> LegacyFiles {
+    private static func isLegacyBackup(_ name: String) -> Bool {
         let prefix = "settings.json.quotabar-backup-"
+        guard name.hasPrefix(prefix) else { return false }
+        let suffix = String(name.dropFirst(prefix.count))
+        return UUID(uuidString: suffix)?.uuidString == suffix
+    }
+
+    private static func legacyFiles(_ directory: URL, root: URL, original: String?) throws -> LegacyFiles {
         var result = LegacyFiles()
         var newest = -Double.infinity
-        for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) where name.hasPrefix(prefix) {
-            let suffix = String(name.dropFirst(prefix.count))
-            guard UUID(uuidString: suffix)?.uuidString == suffix else { continue }
+        for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) where isLegacyBackup(name) {
             let url = directory.appendingPathComponent(name)
             var info = stat()
             guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1,
@@ -386,6 +444,10 @@ enum ClaudeConnection {
             }
             let record = try loadState(root)
             var state = record.state
+            let interrupted = state.disconnecting.flatMap(UUID.init(uuidString:))
+            let token = interrupted ?? UUID()
+            let removals = CleanupFiles(token)
+            if interrupted != nil { try removals.recover(in: directory, root: root) }
             let uninstaller = try checkedUninstaller(root, state: state)
             let scriptURL = root.appendingPathComponent("statusline.sh")
             let script = try read(scriptURL)
@@ -439,11 +501,13 @@ enum ClaudeConnection {
                         "A Claude settings edit selected the wrapper again. Review the current status line before disconnecting."
                 )
             }
-            state.disconnecting = "yes"
             let stateURL = root.appendingPathComponent("state.json")
-            let cleanupRecord = try JSONEncoder().encode(state)
-            try ClaudeSettingsCommit.apply(cleanupRecord, replacing: record.bytes, at: stateURL, observe: nil)
-            let removals = ClaudeSettingsCommit.Removals()
+            var cleanupRecord = record.bytes
+            if interrupted == nil {
+                state.disconnecting = token.uuidString
+                cleanupRecord = try JSONEncoder().encode(state)
+                try ClaudeSettingsCommit.apply(cleanupRecord, replacing: record.bytes, at: stateURL, observe: nil)
+            }
             do {
                 try legacy.remove(removals: removals)
                 try removeVerifiedFile(backupURL, expected: savedBackup, removals: removals)
@@ -453,21 +517,18 @@ enum ClaudeConnection {
                 try removeVerifiedFile(
                     root.appendingPathComponent(helperName), expected: uninstaller.helper, removals: removals)
                 try removeVerifiedFile(scriptURL, expected: script, removals: removals)
-                try removeVerifiedFile(stateURL, expected: cleanupRecord, removals: removals)
-                // Validate the same detached snapshot after the last managed name has been removed.
+                try observe?(.stagedCleanup)
+                // Validate the detached snapshot after staging every resource the wrapper needs.
                 // A stale save may select even an alias that no longer resolves once the wrapper is staged.
                 guard try read(settingsURL) == detachedSettings else {
                     throw SetupError(message: "Claude Code’s settings changed during disconnect. Try again.")
                 }
             } catch {
-                let conflicts = removals.restore()
-                if !conflicts.isEmpty {
-                    throw SetupError(
-                        message: error.localizedDescription + " Review " + conflicts.joined(separator: "\n"))
-                }
+                try removals.restore()
                 throw error
             }
-            removals.discard()
+            try removals.discard()
+            try removeVerifiedFile(stateURL, expected: cleanupRecord)
             if rmdir(root.path) != 0 && errno != ENOTEMPTY { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         }
     }
@@ -852,12 +913,14 @@ enum ClaudeConnection {
     // A managed file can change after the preflight. Displace its directory entry and
     // compare the actual bytes before releasing it, as with settings.json itself.
     private static func removeVerifiedFile(
-        _ url: URL, expected: Data?, identity: stat? = nil, removals: ClaudeSettingsCommit.Removals? = nil
+        _ url: URL, expected: Data?, identity: stat? = nil, removals: CleanupFiles? = nil
     ) throws {
         guard let expected else { return }
         do {
+            let saved = removals?.destination(for: url)
             try ClaudeSettingsCommit.apply(
-                nil, replacing: expected, at: url, removalIdentity: identity, removals: removals, observe: nil)
+                nil, replacing: expected, at: url, removalIdentity: identity, stagedRemoval: saved, observe: nil)
+            if let saved { removals?.staged.append((url, saved)) }
         } catch {
             throw SetupError(message: "Couldn’t remove " + url.path + ". " + error.localizedDescription)
         }

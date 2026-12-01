@@ -163,7 +163,7 @@ struct ClaudeSettingsDocument {
 /// Exchange the actual directory entries first, then validate the displaced file. This also
 /// covers an editor's atomic save in the interval immediately before QuotaBar's rename.
 enum ClaudeSettingsCommit {
-    enum Stage { case installingUninstaller, beforeDisplacing, afterDisplacing, cleanup }
+    enum Stage { case installingUninstaller, beforeDisplacing, afterDisplacing, cleanup, stagedCleanup }
     typealias Observer = (Stage) throws -> Void
 
     private struct Conflict: LocalizedError {
@@ -178,43 +178,18 @@ enum ClaudeSettingsCommit {
         }
     }
 
-    /// Keep displaced directory entries until the caller has verified the entire disconnect.
-    final class Removals {
-        fileprivate var files: [(original: URL, staged: URL)] = []
-
-        func restore() -> [String] {
-            var conflicts: [String] = []
-            for file in files.reversed() {
-                // An editor may have created a new file at the original path during cleanup.
-                if renamex_np(file.staged.path, file.original.path, UInt32(RENAME_EXCL)) == 0 {
-                    _ = rmdir(file.staged.deletingLastPathComponent().path)
-                } else {
-                    conflicts.append(file.original.path + " (saved at " + file.staged.path + ")")
-                }
-            }
-            return conflicts
-        }
-
-        func discard() {
-            for file in files {
-                _ = unlink(file.staged.path)
-                _ = rmdir(file.staged.deletingLastPathComponent().path)
-            }
-        }
-    }
-
     static func apply(
         _ proposed: Data?, replacing expected: Data?, at url: URL, permissions: mode_t? = nil,
-        removalIdentity: stat? = nil, removals: Removals? = nil, observe: Observer?
+        removalIdentity: stat? = nil, stagedRemoval: URL? = nil, observe: Observer?
     ) throws {
         let folder = url.deletingLastPathComponent().appendingPathComponent(
             ".quotabar-settings-recovery-" + UUID().uuidString)
-        guard mkdir(folder.path, 0o700) == 0 else { throw posix() }
-        let staged = folder.appendingPathComponent("settings.json")
-        var removeStaged = true
+        if stagedRemoval == nil, mkdir(folder.path, 0o700) != 0 { throw posix() }
+        let staged = stagedRemoval ?? folder.appendingPathComponent("settings.json")
+        var removeStaged = stagedRemoval == nil
         defer {
             if removeStaged { _ = unlink(staged.path) }
-            _ = rmdir(folder.path)
+            if stagedRemoval == nil { _ = rmdir(folder.path) }
         }
         var source = stat()
         let proposal = try proposed.map {
@@ -240,11 +215,7 @@ enum ClaudeSettingsCommit {
         removeStaged = false
         try observe?(.afterDisplacing)
         if matches(staged, bytes: expected, identity: removalIdentity ?? source) {
-            if proposed == nil, let removals {
-                removals.files.append((url, staged))
-            } else {
-                removeStaged = true
-            }
+            removeStaged = stagedRemoval == nil
             return
         }
         if let proposed, let proposal {
