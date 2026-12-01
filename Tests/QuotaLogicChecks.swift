@@ -1044,7 +1044,11 @@ struct QuotaLogicChecks {
         defer { defaults.removePersistentDomain(forName: suite) }
         let file = URL(fileURLWithPath: suite).appendingPathExtension("resets")
         func launch() -> AppDelegate {
-            AppDelegate(resetStore: UsageResets(file: file), defaults: defaults, monitorNetwork: false)
+            let app = AppDelegate(
+                resetStore: UsageResets(file: file), defaults: defaults, monitorNetwork: false,
+                readClaudeConnectionStatus: { (.notConfigured, false) })
+            app.networkChanged(available: false)
+            return app
         }
         defaults.set("both", forKey: "providerSelection")
         defaults.set("both", forKey: "menuBarLayout")
@@ -1063,7 +1067,56 @@ struct QuotaLogicChecks {
         precondition(defaults.string(forKey: "menuBarLayout") == "bothPercentage", "A rejected choice must not save.")
         defaults.set("both", forKey: "menuBarLayout")
         precondition(launch().menuLayout == .logo)
-        print("Menu bar layout: provider count and logos are independent; both providers can show percentages only.")
+
+        for both in [false, true] {
+            defaults.removePersistentDomain(forName: suite)
+            let app = launch()
+            let choice = MenuBarLayout(showsBoth: both, showsLogos: true)
+            app.makePanel().selectLayout(choice.showing(both: !both))
+            app.makePanel().selectLayout(choice)
+            app.makePanel().selectProviderSelection(.codex)
+            precondition(app.menuLayout == .logo && app.provider == .codex)
+            let relaunched = launch()
+            relaunched.makePanel().selectProviderSelection(.claude)
+            relaunched.makePanel().selectLayout(.percentage)
+            let updated = launch()
+            precondition(updated.menuLayout == .percentage && updated.provider == .claude)
+            updated.makePanel().selectProviderSelection(.both)
+            precondition(updated.menuLayout == choice.showing(logos: false) && updated.provider == .claude)
+            precondition(launch().menuLayout == updated.menuLayout)
+        }
+
+        defaults.removePersistentDomain(forName: suite)
+        let fresh = launch()
+        let detectedLayout: MenuBarLayout = UsageProvider.detected(defaults: defaults).count > 1 ? .both : .percentage
+        precondition(fresh.menuLayout == detectedLayout)
+        let logos = !detectedLayout.showsLogos
+        fresh.makePanel().selectLayout(fresh.menuLayout.showing(logos: logos))
+        let logoOnlyChange = launch()
+        logoOnlyChange.makePanel().selectProviderSelection(.codex)
+        let reenabled = launch()
+        reenabled.makePanel().selectProviderSelection(.both)
+        precondition(reenabled.menuLayout == MenuBarLayout(showsBoth: true, showsLogos: logos))
+        precondition(launch().menuLayout == reenabled.menuLayout)
+
+        // An older version forced a single badge when only one provider was enabled.
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set("logo", forKey: "menuBarLayout")
+        defaults.set("codex", forKey: "providerSelection")
+        let legacy = launch()
+        precondition(legacy.menuLayout == .logo)
+        legacy.makePanel().selectProviderSelection(.both)
+        precondition(legacy.menuLayout == .both)
+
+        // A single badge saved by an older version with both providers enabled was an actual layout choice.
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set("logo", forKey: "menuBarLayout")
+        let migrated = launch()
+        migrated.makePanel().selectProviderSelection(.claude)
+        let enabled = launch()
+        enabled.makePanel().selectProviderSelection(.both)
+        precondition(enabled.menuLayout == .logo && enabled.provider == .claude)
+        print("Saved badge count and logos survived provider changes and relaunches.")
     }
 
     static func checkInitialResetReadFailure() async throws {

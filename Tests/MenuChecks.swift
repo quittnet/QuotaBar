@@ -1168,18 +1168,20 @@ enum MenuChecks {
         controller.dashboard.rootView.setDetailsExpanded(false)
 
         controller.dashboard.rootView.selectProviderSelection(.both)
-        precondition(controller.providerSelection == .both && controller.menuLayout == .bothPercentage)
+        precondition(controller.providerSelection == .both && controller.menuLayout == .percentage)
         precondition(controller.dashboard.rootView.providerSelection == .both)
         checkSummaryProviders(controller, expected: [.codex, .claude])
         precondition(button.accessibilityLabel()?.contains("Claude") == true)
-        precondition(button.accessibilityLabel()?.contains("Codex") == true)
+        precondition(button.accessibilityLabel()?.contains("Codex") == false)
         let savedBoth = AppDelegate(defaults: preferences)
-        precondition(savedBoth.providerSelection == .both && savedBoth.menuLayout == .bothPercentage)
+        precondition(savedBoth.providerSelection == .both && savedBoth.provider == .claude)
+        precondition(savedBoth.menuLayout == .percentage)
         controller.dashboard.rootView.selectProvider(.codex)
-        controller.dashboard.rootView.selectLayout(.percentage)
+        precondition(button.accessibilityLabel()?.contains("Codex") == true)
+        precondition(button.accessibilityLabel()?.contains("Claude") == false)
         button.performClick(nil)
         precondition(!controller.dropdown.isVisible && controller.provider == .codex)
-        print("Provider choices persisted, selected only the enabled account, and restored both menu readings.")
+        print("Provider choices persisted and the single menu badge followed the selected account.")
     }
 
     @MainActor private static func checkMenuBarContrast(_ controller: AppDelegate, button: NSStatusBarButton) {

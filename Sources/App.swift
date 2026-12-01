@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var dashboard: NSHostingController<Dashboard>!
     private(set) var providerSelection: ProviderSelection
     private(set) var menuLayout: MenuBarLayout
+    private var showsBothWhenEnabled: Bool
+    private static let showsBothWhenEnabledKey = "menuBarShowsBothWhenEnabled"
     private(set) var percentageMode: PercentageMode
     private(set) var menuBarLimits: [UsageProvider: MenuBarLimits]
     private var page = Dashboard.Page.usage
@@ -134,10 +136,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             selection.singleProvider ?? defaults.string(forKey: "selectedProvider").flatMap(
                 UsageProvider.init(rawValue:))
             ?? detected.first ?? .codex
-        let layout =
-            defaults.string(forKey: "menuBarLayout").flatMap(MenuBarLayout.init(rawValue:))
-            ?? (detected.count > 1 ? .both : .percentage)
+        let savedLayout = defaults.string(forKey: "menuBarLayout").flatMap(MenuBarLayout.init(rawValue:))
+        let layout = savedLayout ?? (detected.count > 1 ? .both : .percentage)
         self.menuLayout = selection.singleProvider != nil ? layout.showing(both: false) : layout
+        // Older versions saved the effective layout, so a single badge was meaningful only with both enabled.
+        self.showsBothWhenEnabled =
+            defaults.object(forKey: Self.showsBothWhenEnabledKey) as? Bool
+            ?? (selection == .both ? savedLayout?.showsBoth : nil) ?? true
         self.percentageMode =
             defaults.string(forKey: "percentageMode").flatMap(PercentageMode.init(rawValue:)) ?? .remaining
         self.menuBarLimits = Dictionary(
@@ -545,10 +550,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             provider = single
             menuLayout = menuLayout.showing(both: false)
         } else {
-            menuLayout = menuLayout.showing(both: true)
+            menuLayout = menuLayout.showing(both: showsBothWhenEnabled)
         }
         defaults.set(provider.rawValue, forKey: "selectedProvider")
-        defaults.set(menuLayout.rawValue, forKey: "menuBarLayout")
+        saveMenuLayout()
         updateViews()
         refreshAll()
     }
@@ -564,10 +569,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func selectLayout(_ next: MenuBarLayout) {
-        guard next != menuLayout, !next.showsBoth || providerSelection == .both else { return }
+        guard !next.showsBoth || providerSelection == .both else { return }
+        // Changing just the logos leaves the badge count choice (or the first-run default) alone.
+        if providerSelection == .both && (next == menuLayout || next.showsBoth != menuLayout.showsBoth) {
+            showsBothWhenEnabled = next.showsBoth
+        }
         menuLayout = next
-        defaults.set(next.rawValue, forKey: "menuBarLayout")
+        saveMenuLayout()
         updateViews()
+    }
+
+    private func saveMenuLayout() {
+        defaults.set(showsBothWhenEnabled, forKey: Self.showsBothWhenEnabledKey)
+        defaults.set(menuLayout.rawValue, forKey: "menuBarLayout")
     }
 
     static func menuBarLimitsKey(_ source: UsageProvider) -> String { source.rawValue + "MenuBarLimits" }
