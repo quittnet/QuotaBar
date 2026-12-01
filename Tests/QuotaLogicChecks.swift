@@ -389,14 +389,22 @@ struct QuotaLogicChecks {
         precondition(row(totals).dailyUsage(mode: .both) == "1 token · Spend unavailable")
         totals.spend.today.add(0.003)
         let amount = totals.spend.today.formattedUSD(historyPartial: false)!
-        precondition(row(totals).dailyUsage(mode: .spend) == amount)
-        precondition(row(totals).dailyUsage(mode: .both) == "1 token · " + amount)
-        precondition(row(totals, provider: .claude).dailyUsage(mode: .spend) == amount + " (partial)")
-        precondition(row(totals, provider: .claude).dailyUsage(mode: .both) == "1 token · " + amount + " (partial)")
-        let incomplete = TokenTotals(allTime: 1, month: 1, week: 1, yesterday: 0, today: 1, partial: true)
-        precondition(row(incomplete).dailyUsage(mode: .tokens) == "1 token")
-        precondition(row(incomplete).dailyUsage(mode: .both) == "1 token · Spend unavailable")
-        precondition(row(incomplete, provider: .claude).dailyUsage(mode: .tokens) == "1 token (partial)")
+        precondition(amount.hasPrefix("<"))
+        var incomplete = TokenTotals(allTime: 1, month: 1, week: 1, yesterday: 0, today: 1, partial: true)
+        for provider in UsageProvider.allCases {
+            let mixedPrices = row(totals, provider: provider)
+            precondition(mixedPrices.dailyUsage(mode: .tokens) == "1 token")
+            precondition(mixedPrices.dailyUsage(mode: .spend) == amount + " (partial)")
+            precondition(mixedPrices.dailyUsage(mode: .both) == "1 token · " + amount + " (partial)")
+            let missingHistory = row(incomplete, provider: provider)
+            precondition(missingHistory.dailyUsage(mode: .tokens) == "1 token (partial)")
+            precondition(missingHistory.dailyUsage(mode: .spend) == "Spend unavailable")
+            precondition(missingHistory.dailyUsage(mode: .both) == "1 token (partial) · Spend unavailable")
+        }
+        incomplete.spend.today.add(1)
+        let partialEstimate = "≈" + incomplete.spend.today.formattedUSD(historyPartial: true)! + " (partial)"
+        precondition(row(incomplete).dailyUsage(mode: .spend) == partialEstimate)
+        precondition(row(incomplete).dailyUsage(mode: .both) == "1 token · " + partialEstimate)
         let quiet = TokenTotals(allTime: 12, month: 12, week: 12, yesterday: 12, today: 0, partial: false)
         precondition(row(quiet).dailyUsage(mode: .tokens) == "0 tokens")
         let zero = quiet.spend.today.formattedUSD(historyPartial: false)!
