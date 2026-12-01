@@ -487,15 +487,38 @@ enum ClaudeConnection {
             return isManagedPath(path, root: root, previousProfile: previousProfile)
         }
         // Also recognize literal wrapper operands in pipelines, including escaped paths and aliases.
-        if let words = literalWords(command, compoundProfile: root.deletingLastPathComponent()),
-            words.contains(where: { word in
-                if word.hasPrefix("/") { return isManagedPath(word, root: root, previousProfile: previousProfile) }
-                // A command can cd into the profile before running this relative path.
-                // It may depend on the wrapper, but its working directory cannot establish ownership.
-                return word.split(separator: "/").filter { $0 != "." } == [".quotabar", "statusline.sh"]
-            })
-        {
-            return true
+        let profile = root.deletingLastPathComponent()
+        if let commands = literalCommands(command, compoundProfile: profile) {
+            var directory = profile.path
+            var mayHaveEnteredWrapperDirectory = false
+            for words in commands {
+                if words.first == "cd",
+                    let target = words.dropFirst().drop(while: { ["--", "-P", "-L"].contains($0) }).first
+                {
+                    directory = target.hasPrefix("/") ? target : directory + "/" + target
+                    // A later cd in a pipeline or subshell may leave this directory active.
+                    if isManagedPath(directory + "/statusline.sh", root: root, previousProfile: previousProfile) {
+                        mayHaveEnteredWrapperDirectory = true
+                    }
+                }
+                for word in words {
+                    if word.hasPrefix("/") {
+                        if isManagedPath(word, root: root, previousProfile: previousProfile) { return true }
+                    } else if word.hasSuffix("statusline.sh") {
+                        let components = word.split(separator: "/").filter { $0 != "." }
+                        // Claude can start in the profile, or the command can enter a directory first.
+                        // Either may identify a dependency, but neither establishes ownership.
+                        if components == [".quotabar", "statusline.sh"]
+                            || (components == ["statusline.sh"] && mayHaveEnteredWrapperDirectory)
+                            || isManagedPath(
+                                directory + "/" + components.joined(separator: "/"), root: root,
+                                previousProfile: previousProfile)
+                        {
+                            return true
+                        }
+                    }
+                }
+            }
         }
         let script = root.appendingPathComponent("statusline.sh")
         var paths = [script.path, script.resolvingSymlinksInPath().path]
@@ -575,7 +598,7 @@ enum ClaudeConnection {
     }
 
     private static func literalInvocationPath(_ command: String) -> String? {
-        guard let words = literalWords(command), let path = words.last,
+        guard let words = literalCommands(command)?.first, let path = words.last,
             path.hasPrefix("/"),
             words.count == 1 || (words.count == 2 && ["/bin/bash", "bash"].contains(words[0]))
         else { return nil }
@@ -604,13 +627,15 @@ enum ClaudeConnection {
 
     // Decode shell quoting and escapes for literal words only. An active shell operator or expansion
     // makes the entire command custom, even when one operand happens to identify our wrapper.
-    private static func literalWords(_ command: String, compoundProfile: URL? = nil) -> [String]? {
+    private static func literalCommands(_ command: String, compoundProfile: URL? = nil) -> [[String]]? {
         guard !command.utf8.contains(0) else { return nil }
         let allowCompound = compoundProfile != nil
         let operators = CharacterSet(charactersIn: ";&|<>(){}*?[]\r\n")
+        let commandSeparators = CharacterSet(charactersIn: ";&|()\r\n")
         var scalars = command.unicodeScalars[...]
         var delimiter: Unicode.Scalar?
         var words: [String] = []
+        var commands: [[String]] = []
         var word = ""
         var started = false
         // These shell roots can identify a dependency while checking an edited command.
@@ -647,7 +672,11 @@ enum ClaudeConnection {
                     let spelling = scalars.first == "{" ? "{" + name + "}" : name
                     guard scalars.starts(with: spelling.unicodeScalars) else { continue }
                     let tail = scalars.dropFirst(spelling.utf8.count)
-                    guard tail.first == "/" || tail.first == "\"" || tail.first == "'" else { continue }
+                    if let next = tail.first, next != "/", next != "\"", next != "'",
+                        !CharacterSet.whitespacesAndNewlines.contains(next), !commandSeparators.contains(next)
+                    {
+                        continue
+                    }
                     scalars = tail
                     word = value
                     break
@@ -664,6 +693,10 @@ enum ClaudeConnection {
                     word = ""
                     started = false
                 }
+                if allowCompound, commandSeparators.contains(scalar), !words.isEmpty {
+                    commands.append(words)
+                    words = []
+                }
                 continue
             } else {
                 guard allowCompound || (!operators.contains(scalar) && (started || scalar != "#")) else { return nil }
@@ -674,7 +707,8 @@ enum ClaudeConnection {
         }
         guard delimiter == nil else { return nil }
         if started { words.append(word) }
-        return words
+        if !words.isEmpty { commands.append(words) }
+        return commands
     }
 
     private static func sameFile(_ lhs: String, _ rhs: String) -> Bool {

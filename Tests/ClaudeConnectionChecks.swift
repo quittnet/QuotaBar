@@ -198,6 +198,9 @@ struct ClaudeConnectionChecks {
         let originalBackup = try Data(contentsOf: backup)
         let originalState = try Data(contentsOf: state)
         for invocation in [
+            #"cd "$CLAUDE_CONFIG_DIR/.quotabar" && /bin/bash ./statusline.sh"#,
+            #"cd "$CLAUDE_CONFIG_DIR" && cd -- .quotabar && /bin/bash "statusline.sh""#,
+            #"cd "$CLAUDE_CONFIG_DIR/.quotabar" && (cd /) && /bin/bash ./statusline.sh"#,
             #"cd "$CLAUDE_CONFIG_DIR" && /bin/bash .quotabar/statusline.sh"#,
             #"cd "$CLAUDE_CONFIG_DIR" && /bin/bash "./.quotabar/./statusline.sh""#,
             "/bin/bash " + quote(path), alias.path,
@@ -226,15 +229,18 @@ struct ClaudeConnectionChecks {
         // An independent script can share the wrapper's filename prefix.
         let personal = folder.appendingPathComponent("statusline.sh.personal")
         try script("#!/bin/sh\nprintf personal\n", to: personal)
+        let independentFolder = root.appendingPathComponent("independent/.quotabar")
+        try FileManager.default.createDirectory(at: independentFolder, withIntermediateDirectories: true)
+        try script("#!/bin/sh\nprintf personal\n", to: independentFolder.appendingPathComponent("statusline.sh"))
+        let lastCommand = "cd " + quote(independentFolder.path) + " && /bin/bash ./statusline.sh"
         for independent in [
             quote(personal.path), "cd " + quote(directory.path) + " && /bin/bash .quotabar/statusline.sh.personal",
-            "/bin/bash " + quote(personal.path) + " | /bin/cat",
+            "/bin/bash " + quote(personal.path) + " | /bin/cat", lastCommand,
         ] {
             try setCommand(independent, in: directory)
             try ClaudeConnection.connect(directory: directory, executable: executable)
             try check(try run(statusCommand(settings(directory)), input: "") == "personal")
         }
-        let lastCommand = "/bin/bash " + quote(personal.path) + " | /bin/cat"
         try ClaudeConnection.disconnect(directory: directory)
         try check(try statusCommand(settings(directory)) == lastCommand)
         try check(try run(lastCommand, input: "") == "personal")
