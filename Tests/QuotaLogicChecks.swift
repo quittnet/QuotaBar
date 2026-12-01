@@ -524,7 +524,7 @@ struct QuotaLogicChecks {
             })
         app.networkChanged(available: false)
         app.makePanel().refresh()
-        func waitForProfile(_ expected: Int64) async throws {
+        func waitForProfile(_ expected: Int64?) async throws {
             let end = ContinuousClock.now.advanced(by: .seconds(4))
             while (app.makePanel().tokens?.allTime != expected || app.makePanel().countingTokens)
                 && ContinuousClock.now < end
@@ -549,6 +549,20 @@ struct QuotaLogicChecks {
         precondition(app.makePanel().tokens == nil && !app.makePanel().canDisconnectClaude)
         precondition(app.makePanel().claudeSettingsAction == nil)
         precondition(app.makePanel().failure == offlineMessage)
+        try await waitForProfile(75)
+        let projects = second.appendingPathComponent("projects")
+        let savedProjects = root.appendingPathComponent("saved-projects")
+        try files.moveItem(at: projects, to: savedProjects)
+        app.makePanel().refresh()
+        let recount = app.makePanel()
+        precondition(recount.countingTokens && recount.tokens?.allTime == 75)
+        try await waitForProfile(nil)
+        precondition(app.makePanel().tokenFailure != nil)
+        try files.moveItem(at: savedProjects, to: projects)
+        app.makePanel().refresh()
+        let retry = app.makePanel()
+        precondition(retry.countingTokens && retry.tokens == nil && retry.tokenFailure == nil)
+        precondition(retry.summaries.first?.dailyUsage(mode: .tokens) == "Counting…")
         try await waitForProfile(75)
         print("Switching Claude profiles cleared prior totals and controls and loaded the selected history.")
     }

@@ -1027,16 +1027,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let timeZone = TimeZone.current
         let profile = ClaudeProfile.resolve(defaults: defaults)
         let generation = state.configurationGeneration
+        state.tokenFailure = nil
         state.countingTokens = true
         updateViews()
         Task(priority: .utility) {
             var profileChanged = false
             do {
                 state.tokens = try await state.tokenReader.totals(for: source, now: asOf, claudeProfile: profile)
-                state.tokenFailure = nil
             } catch ClaudeProfile.ReadError.directoryChanged {
                 state.tokens = nil
-                state.tokenFailure = nil
                 profileChanged = true
             } catch {
                 state.tokens = nil
