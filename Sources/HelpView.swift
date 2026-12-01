@@ -6,7 +6,10 @@ struct HelpView: View {
             Text("Using the menu bar")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            entry("Left-click", "Open or close the dropdown. Expanded Details remembers the provider you last viewed.")
+            entry(
+                "Left-click",
+                "Click a badge to open the dropdown. With Details collapsed, click the other badge to switch providers or the selected badge to close. With Details expanded, either badge closes or reopens the dropdown on the last provider you viewed."
+            )
             entry(
                 "Right-click",
                 "Switch a current percentage between amount left and amount used. A two-finger click or Control-click does the same. You can also click a percentage inside the dropdown."
