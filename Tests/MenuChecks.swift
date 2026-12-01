@@ -1227,7 +1227,8 @@ enum MenuChecks {
                     precondition(ink.alphaComponent == 1)
                 }
                 precondition(ink.redComponent > ink.greenComponent && ink.greenComponent > ink.blueComponent)
-                let text = 0.2126 * linear(ink.redComponent) + 0.7152 * linear(ink.greenComponent)
+                let text =
+                    0.2126 * linear(ink.redComponent) + 0.7152 * linear(ink.greenComponent)
                     + 0.0722 * linear(ink.blueComponent)
                 let bar = linear(background)
                 let contrast = (max(text, bar) + 0.05) / (min(text, bar) + 0.05)
