@@ -291,6 +291,7 @@ struct ClaudeTokenChecks {
         for legacy in [
             "json_set(CAST(checkpoint AS TEXT), '$.pricingRevision', -1)",
             "json_remove(CAST(checkpoint AS TEXT), '$.usageRevision')",
+            "json_set(CAST(checkpoint AS TEXT), '$.usageRevision', 2)",
         ] {
             var db: OpaquePointer?
             precondition(sqlite3_open(cache.path, &db) == SQLITE_OK)
@@ -410,6 +411,18 @@ struct ClaudeTokenChecks {
         writes["cache_creation_input_tokens"] = 300
         writes["cache_creation"] = ["ephemeral_1h_input_tokens": 300]
         try check("contradictory aggregate write durations", writes, tokens: 18_500, usd: nil)
+        var equalTotals = writes
+        equalTotals["cache_read_input_tokens"] = 0
+        try check("equal write totals with conflicting durations", equalTotals, tokens: 6500, usd: nil)
+        var sonnetStep = oneHourStep
+        sonnetStep["model"] = "claude-sonnet-4-5"
+        equalTotals["iterations"] = [fiveMinuteStep, sonnetStep]
+        equalTotals["cache_creation"] = ["ephemeral_5m_input_tokens": 100, "ephemeral_1h_input_tokens": 200]
+        try check("matching write durations across models", equalTotals, tokens: 6500, usd: 0.0262)
+        var singleStep = fiveMinuteStep
+        singleStep["iterations"] = [fiveMinuteStep]
+        singleStep["cache_creation"] = ["ephemeral_1h_input_tokens": 100]
+        try check("returned step with conflicting write durations", singleStep, tokens: 3200, usd: nil)
         fiveMinuteStep["cache_creation"] = ["ephemeral_5m_input_tokens": "unreadable"]
         writes["iterations"] = [fiveMinuteStep, oneHourStep]
         writes["cache_creation"] = ["ephemeral_5m_input_tokens": 100, "ephemeral_1h_input_tokens": 200]

@@ -276,7 +276,7 @@ final class ClaudeTokenHistory {
 }
 
 private struct Transcript: Codable {
-    static let currentUsageRevision = 2
+    static let currentUsageRevision = 3
     var usageRevision: Int? = Self.currentUsageRevision
     var revision: ClaudeTranscriptRevision
     var pricingRevision: Int? = TokenPricing.revision
@@ -605,31 +605,33 @@ private struct Usage: Decodable {
 
             let fiveMinute: Int64?
             let oneHour: Int64?
+
+            func accounts(for writes: Int64) -> Bool {
+                let short = fiveMinute ?? 0
+                return short >= 0 && short <= writes && writes - short == (oneHour ?? 0)
+            }
         }
 
-        let breakdown: Breakdown?
+        private(set) var breakdown: Breakdown?
 
-        init?(reconciling steps: [Usage], total: Int64, reported: CacheCreation?) {
+        init(reconciling steps: [Usage], total: Int64, reported: CacheCreation?) {
             var shortTotal: Int64 = 0
             var longTotal: Int64 = 0
             for step in steps {
                 // A readable aggregate can supply a split omitted or unreadable on this step.
                 guard let split = step.cacheCreation?.breakdown else { continue }
-                let writes = step.cacheCreationInputTokens ?? 0
-                let short = split.fiveMinute ?? 0
-                let long = split.oneHour ?? 0
-                guard short >= 0, short <= writes, writes - short == long else { return nil }
+                guard split.accounts(for: step.cacheCreationInputTokens ?? 0) else { return }
                 // Each duration is bounded by the checked sum of all step writes.
-                shortTotal += short
-                longTotal += long
+                shortTotal += split.fiveMinute ?? 0
+                longTotal += split.oneHour ?? 0
             }
             if let reported {
-                guard let split = reported.breakdown, (split.fiveMinute ?? 0) >= shortTotal,
+                guard let split = reported.breakdown, split.accounts(for: total), (split.fiveMinute ?? 0) >= shortTotal,
                     (split.oneHour ?? 0) >= longTotal
-                else { return nil }
+                else { return }
                 breakdown = split
             } else {
-                guard total - shortTotal == longTotal else { return nil }
+                guard total - shortTotal == longTotal else { return }
                 breakdown = Breakdown(fiveMinute: shortTotal, oneHour: longTotal)
             }
         }
@@ -644,8 +646,13 @@ private struct Usage: Decodable {
         guard inputTokens == top.inputTokens, outputTokens == top.outputTokens else { return }
         cacheReadInputTokens = cacheReadInputTokens ?? top.cacheReadInputTokens
         cacheCreationInputTokens = cacheCreationInputTokens ?? top.cacheCreationInputTokens
-        if cacheCreationInputTokens == top.cacheCreationInputTokens {
-            cacheCreation = cacheCreation ?? top.cacheCreation
+        if cacheCreationInputTokens == top.cacheCreationInputTokens, let reported = top.cacheCreation {
+            if reported.breakdown != nil {
+                cacheCreation = CacheCreation(
+                    reconciling: [self], total: cacheCreationInputTokens ?? 0, reported: reported)
+            } else {
+                cacheCreation = cacheCreation ?? reported
+            }
         }
     }
 
@@ -666,7 +673,7 @@ private struct Usage: Decodable {
             let steps = messageIndices.map { iterations[$0].usage }
             guard let writes = tokenTotal(steps.map { $0.cacheCreationInputTokens ?? 0 }),
                 writes == cacheCreationInputTokens ?? 0, let split = reported.breakdown,
-                let recorded = CacheCreation(reconciling: steps, total: writes, reported: nil)?.breakdown,
+                let recorded = CacheCreation(reconciling: steps, total: writes, reported: nil).breakdown,
                 (split.fiveMinute ?? 0) == (recorded.fiveMinute ?? 0),
                 (split.oneHour ?? 0) == (recorded.oneHour ?? 0)
             else { return }
@@ -683,12 +690,17 @@ private struct Usage: Decodable {
         else { return nil }
         let allReads = max(cacheReadInputTokens ?? 0, reads)
         let allWrites = max(cacheCreationInputTokens ?? 0, writes)
+        let reported = cacheCreationInputTokens == allWrites ? cacheCreation : nil
+        let durations = CacheCreation(reconciling: usages, total: allWrites, reported: reported)
+        // Matching write counts still need matching retention durations. When both agree,
+        // preserve per-step pricing for distinct models and prompt sizes.
+        let conflictingTTL = reported?.breakdown != nil && durations.breakdown == nil
         let missingTTL =
             cacheCreation != nil
             && usages.contains {
-                ($0.cacheCreationInputTokens ?? 0) > 0 && $0.cacheCreation == nil
+                ($0.cacheCreationInputTokens ?? 0) > 0 && $0.cacheCreation?.breakdown == nil
             }
-        guard allReads > reads || allWrites > writes || missingTTL else { return nil }
+        guard allReads > reads || allWrites > writes || missingTTL || conflictingTTL else { return nil }
         let knownPrompts = usages.compactMap {
             tokenTotal([$0.inputTokens, $0.cacheReadInputTokens ?? 0, $0.cacheCreationInputTokens ?? 0])
         }
@@ -699,11 +711,7 @@ private struct Usage: Decodable {
         var aggregate = self
         aggregate.cacheReadInputTokens = allReads
         aggregate.cacheCreationInputTokens = allWrites
-        if allWrites > 0 {
-            // Aggregate-only reads can coexist with write durations recorded exclusively on each step.
-            let reported = cacheCreationInputTokens == allWrites ? cacheCreation : nil
-            aggregate.cacheCreation = CacheCreation(reconciling: usages, total: allWrites, reported: reported)
-        }
+        aggregate.cacheCreation = durations
         return (aggregate, smallest...upper)
     }
 
