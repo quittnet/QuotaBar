@@ -1106,6 +1106,9 @@ enum MenuChecks {
         precondition(image.isTemplate && button.title.isEmpty && button.imagePosition == .imageOnly)
         precondition(button.bounds.width >= image.size.width && button.bounds.width <= image.size.width + 24)
         precondition(button.toolTip == nil && label.contains("Codex") && label.contains("Claude"))
+        let help = button.accessibilityHelp() ?? ""
+        precondition(help.contains("Settings") && help.contains(Dashboard.SettingsTab.dropdown.title))
+        precondition(help.contains("Show Percentage As"))
         return label
     }
 

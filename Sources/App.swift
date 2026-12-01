@@ -775,7 +775,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         renderMenuBar(button)
         let accessibility = visibleProviders.map { display(for: $0).accessibilityReading }.joined(separator: "\n")
         button.setAccessibilityLabel(accessibility)
-        button.setAccessibilityHelp("Open details to change how percentages are shown.")
+        button.setAccessibilityHelp(
+            "Control-click a current menu bar reading or activate a percentage in the dropdown "
+                + "to switch between Amount Left and Amount Used. "
+                + "You can also choose Show Percentage As in the Dropdown tab of Settings.")
         if dropdown.isVisible {
             dropdown.presentPage(makePanel(forPresentation: true))
             dropdown.fitToDashboard()
