@@ -47,17 +47,27 @@ def check_overlap(binary, root, older_payload, expected_status):
 def check_sign_ins(binary, root, first, second, capture_profile=None):
     env = {"HOME": str(root), "CFFIXED_USER_HOME": str(root), "CODEX_HOME": str(root / ".codex"), "PATH": os.defpath}
     command = [binary, "--capture-claude-quota"]
-    if capture_profile is not None:
-        env["QUOTABAR_CAPTURE_PROFILE"] = str(capture_profile)
-    for config, used in ((first, 12), (second, 36), (first, 48)):
+    cache_dir = root / "Library/Caches/app.quotabar.QuotaBar/claude"
+
+    def capture(config, used):
         if config is not None:
             env["CLAUDE_CONFIG_DIR"] = str(config)
         else:
             env.pop("CLAUDE_CONFIG_DIR", None)
         subprocess.run(command, input=payload(used), env=env, check=True, timeout=10)
-    caches = (root / "Library/Caches/app.quotabar.QuotaBar/claude").glob("*.json")
-    amounts = sorted(json.loads(p.read_bytes())["limits"]["five_hour"]["used_percentage"] for p in caches)
-    assert amounts == [36, 48], f"Expected separate Claude sign-in caches, got {amounts}"
+
+    # Identify each sign-in's own cache before running a wrapper with an installation-time tag.
+    capture(first, 12)
+    first_cache, = cache_dir.glob("*.json")
+    capture(second, 24)
+    second_cache, = set(cache_dir.glob("*.json")) - {first_cache}
+    if capture_profile is not None:
+        env["QUOTABAR_CAPTURE_PROFILE"] = str(capture_profile)
+    capture(second, 36)
+    capture(first, 48)
+    amounts = {p: json.loads(p.read_bytes())["limits"]["five_hour"]["used_percentage"]
+               for p in cache_dir.glob("*.json")}
+    assert amounts == {first_cache: 48, second_cache: 36}, f"Incorrect Claude sign-in caches: {amounts}"
 
 
 if __name__ == "__main__":
@@ -87,3 +97,13 @@ if __name__ == "__main__":
         # Both sessions run the same installed wrapper, tagged with the same profile directory.
         check_sign_ins(sys.argv[1], root, *aliases, capture_profile=profile)
     print("Two aliases for one custom Claude folder kept independent percentages.")
+    for implicit_default in (False, True):
+        with TemporaryDirectory(prefix="quotabar-copied-profile-") as directory:
+            root = Path(directory)
+            original = root / "original"
+            original.mkdir()
+            copied = root / (".claude" if implicit_default else "copy")
+            copied.mkdir()
+            # Copied settings still run the original wrapper, which tags captures with its own directory.
+            check_sign_ins(sys.argv[1], root, None if implicit_default else copied, original, capture_profile=original)
+    print("Custom and default profiles running the original profile's wrapper updated their own caches.")
