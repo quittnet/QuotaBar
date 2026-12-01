@@ -15,6 +15,7 @@ struct TokenChecks {
         calendar.timeZone = TimeZone(identifier: "America/New_York")!
         let now = ISO8601DateFormatter().date(from: "2026-11-18T15:00:00Z")!
         try linkedHistoryRoots(in: root.appendingPathComponent("linked-roots"), now: now, calendar: calendar)
+        try hardLinkedTranscripts(in: root.appendingPathComponent("hard-links"), now: now, calendar: calendar)
         try overlappingHistoryRoots(now: now, calendar: calendar)
         try reconcileCounters(in: root.appendingPathComponent("reconcile"), now: now, calendar: calendar)
         try costAttribution(in: root.appendingPathComponent("cost"), now: now, calendar: calendar)
@@ -336,6 +337,35 @@ struct TokenChecks {
         bytesRead = 0
         let aliased = try TokenHistory(home: home, calendar: calendar) { bytesRead += $0 }.read(now: now)
         precondition(aliased == singleRoot && bytesRead == singleRootBytes, "Aliases must scan their shared root once")
+    }
+
+    private static func hardLinkedTranscripts(in home: URL, now: Date, calendar: Calendar) throws {
+        let fm = FileManager.default
+        let sessions = home.appendingPathComponent("sessions")
+        let archive = home.appendingPathComponent("archived_sessions")
+        try fm.createDirectory(at: sessions, withIntermediateDirectories: true)
+        try fm.createDirectory(at: archive, withIntermediateDirectories: true)
+        let row = counter("2026-11-18T12:00:00Z", cumulative: 11, last: 11) + "\n"
+        let active = sessions.appendingPathComponent("active.jsonl")
+        try row.write(to: active, atomically: true, encoding: .utf8)
+        try fm.linkItem(at: active, to: archive.appendingPathComponent("archived.jsonl"))
+        // With no session ID, an identical counter in a distinct file still represents independent usage.
+        try row.write(to: archive.appendingPathComponent("independent.jsonl"), atomically: true, encoding: .utf8)
+
+        let cache = home.appendingPathComponent("history")
+        var bytes = 0
+        func reader() -> TokenHistory {
+            TokenHistory(home: home, cacheURL: cache, calendar: calendar) { bytes += $0 }
+        }
+        let history = reader()
+        try expect(history, now: now, all: 22, month: 22, week: 22, today: 22)
+        precondition(bytes == 2 * row.utf8.count, "Each distinct transcript must be read once")
+        bytes = 0
+        try expect(reader(), now: now, all: 22, month: 22, week: 22, today: 22)
+        precondition(bytes == 0, "Unchanged hard-linked transcripts must reuse their checkpoints")
+
+        try fm.removeItem(at: active)
+        try expect(history, now: now, all: 22, month: 22, week: 22, today: 22)
     }
 
     private static func overlappingHistoryRoots(now: Date, calendar: Calendar) throws {

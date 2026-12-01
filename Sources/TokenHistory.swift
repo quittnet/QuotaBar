@@ -181,7 +181,7 @@ final class TokenHistory {
             let identity = RootIdentity(device: rootStat.st_dev, inode: rootStat.st_ino)
             roots.append((root, identity, root != configuredRoot))
         }
-        let deduplicateFiles = roots.count > 1 && roots.contains { $0.linked }
+        let rootsMayOverlap = roots.count > 1 && roots.contains { $0.linked }
         for (root, identity, _) in roots {
             guard !visitedRoots.contains(identity) else { continue }
             guard
@@ -211,8 +211,8 @@ final class TokenHistory {
                 }
                 guard (info.st_mode & S_IFMT) == S_IFREG else { continue }
                 let fingerprint = LogFingerprint(info)
-                // Linked roots can overlap. Account for each unchanged physical transcript once per refresh.
-                if deduplicateFiles,
+                // An overlapping root or a hard link can expose the same transcript more than once.
+                if rootsMayOverlap || info.st_nlink > 1,
                     !visitedFiles.insert(TranscriptVisit(fingerprint: fingerprint, compressed: compressed)).inserted
                 {
                     continue
