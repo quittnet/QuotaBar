@@ -163,7 +163,7 @@ struct ClaudeSettingsDocument {
 /// Exchange the actual directory entries first, then validate the displaced file. This also
 /// covers an editor's atomic save in the interval immediately before QuotaBar's rename.
 enum ClaudeSettingsCommit {
-    enum Stage { case installingUninstaller, beforeDisplacing, afterDisplacing, cleanup, stagedCleanup }
+    enum Stage { case installingUninstaller, beforeDisplacing, afterDisplacing, cleanup, stagedCleanup, retired }
     typealias Observer = (Stage) throws -> Void
 
     private struct Conflict: LocalizedError {

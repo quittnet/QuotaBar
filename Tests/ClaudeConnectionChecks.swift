@@ -7,7 +7,10 @@ struct ClaudeConnectionChecks {
     static func main() throws {
         let args = CommandLine.arguments
         if args.count == 4, args[1] == "--interrupt-disconnect" {
-            let stop: ClaudeSettingsCommit.Stage = args[3] == "backup" ? .cleanup : .stagedCleanup
+            let stops: [String: ClaudeSettingsCommit.Stage] = [
+                "backup": .cleanup, "all": .stagedCleanup, "retired": .retired,
+            ]
+            let stop = stops[args[3]]!
             try ClaudeConnection.disconnect(directory: URL(fileURLWithPath: args[2])) { stage in
                 if stage == stop { _exit(86) }
             }
@@ -1082,15 +1085,18 @@ struct ClaudeConnectionChecks {
         try check(try files.contentsOfDirectory(atPath: reselected.path) == ["settings.json"])
 
         // Exit without unwinding the removal transaction or running any in-process rollback.
-        for point in ["backup", "all"] {
-            try Data(original.utf8).write(to: editedSettings)
-            try ClaudeConnection.connect(directory: reselected, executable: executable)
+        func interrupt(_ profile: URL, at point: String) throws {
             let child = Process()
             child.executableURL = Bundle.main.executableURL
-            child.arguments = ["--interrupt-disconnect", reselected.path, point]
+            child.arguments = ["--interrupt-disconnect", profile.path, point]
             try child.run()
             child.waitUntilExit()
             precondition(child.terminationReason == .exit && child.terminationStatus == 86)
+        }
+        for point in ["backup", "all"] {
+            try Data(original.utf8).write(to: editedSettings)
+            try ClaudeConnection.connect(directory: reselected, executable: executable)
+            try interrupt(reselected, at: point)
             precondition(ClaudeConnection.canDisconnect(directory: reselected))
             precondition(!files.fileExists(atPath: backup.path))
             try edited.write(to: editedSettings, options: .atomic)
@@ -1114,6 +1120,37 @@ struct ClaudeConnectionChecks {
         }
         try ClaudeConnection.connect(directory: reselected, executable: executable)
         precondition(ClaudeConnection.isConfigured(directory: reselected))
+
+        for keepNote in [false, true] {
+            let profile = root.appendingPathComponent("retired-" + String(keepNote))
+            try ClaudeConnection.connect(directory: profile, executable: executable)
+            let folder = profile.appendingPathComponent(".quotabar")
+            let note = folder.appendingPathComponent("personal.txt")
+            let noteBytes = Data("keep this file".utf8)
+            if keepNote { try noteBytes.write(to: note) }
+            try interrupt(profile, at: "retired")
+            precondition(!files.fileExists(atPath: folder.appendingPathComponent("state.json").path))
+            precondition(ClaudeConnection.canDisconnect(directory: profile))
+            if keepNote {
+                try ClaudeConnection.disconnect(directory: profile)
+                try check(try files.contentsOfDirectory(atPath: profile.path) == [".quotabar"])
+                try check(try files.contentsOfDirectory(atPath: folder.path) == ["personal.txt"])
+            } else {
+                // A process can also exit after removing the empty folder but before disposing of the record.
+                precondition(rmdir(folder.path) == 0)
+            }
+            try ClaudeConnection.connect(directory: profile, executable: executable)
+            precondition(ClaudeConnection.isConfigured(directory: profile))
+            if keepNote { try check(try Data(contentsOf: note) == noteBytes) }
+            try ClaudeConnection.disconnect(directory: profile)
+            try check(try files.contentsOfDirectory(atPath: profile.path) == (keepNote ? [".quotabar"] : []))
+            if keepNote { try check(try files.contentsOfDirectory(atPath: folder.path) == ["personal.txt"]) }
+        }
+
+        let emptyFolder = root.appendingPathComponent("empty-connection-folder/.quotabar")
+        try files.createDirectory(at: emptyFolder, withIntermediateDirectories: true)
+        try ClaudeConnection.connect(directory: emptyFolder.deletingLastPathComponent(), executable: executable)
+        precondition(ClaudeConnection.isConfigured(directory: emptyFolder.deletingLastPathComponent()))
 
         let changedDuringCleanup = root.appendingPathComponent("cleanup-edit")
         try ClaudeConnection.connect(directory: changedDuringCleanup, executable: executable)

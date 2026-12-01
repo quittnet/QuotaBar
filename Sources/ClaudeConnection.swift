@@ -39,7 +39,8 @@ enum ClaudeConnection {
     static func canDisconnect(directory: URL) -> Bool {
         let root = directory.appendingPathComponent(".quotabar")
         var info = stat()
-        return lstat(root.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR && (try? loadState(root)) != nil
+        guard lstat(root.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return false }
+        return (try? loadState(root)) != nil || (try? retiredRecords(in: directory).isEmpty) == false
     }
 
     static func disconnect() throws { try disconnect(directory: directory) }
@@ -93,7 +94,10 @@ enum ClaudeConnection {
         let files = FileManager.default
         try files.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try withProfileLock(directory) { try install(directory: $0, executable: executable, observe: observe) }
+        try withProfileLock(directory) { directory in
+            _ = try finishRetirement(in: directory)
+            try install(directory: directory, executable: executable, observe: observe)
+        }
     }
 
     private static func withProfileLock(_ selected: URL, body: (URL) throws -> Void) throws {
@@ -160,6 +164,7 @@ enum ClaudeConnection {
         let oldState: State?
         let oldScript: Data?
         let oldStateData: Data?
+        var hasConnectionFiles = false
         if rootExisted {
             var info = stat()
             guard lstat(root.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else {
@@ -167,6 +172,12 @@ enum ClaudeConnection {
                     message:
                         "The .quotabar connection folder must be a regular directory. Check that folder and try again.")
             }
+            let names = try files.contentsOfDirectory(atPath: root.path)
+            // A completed disconnect can leave personal files in the folder. Fresh writes use exclusive creation.
+            let canReuse = info.st_uid == geteuid() && info.st_mode & 0o022 == 0 && managedNames.isDisjoint(with: names)
+            hasConnectionFiles = !canReuse
+        }
+        if hasConnectionFiles {
             let record = try loadState(root)
             oldState = record.state
             if !currentlyManaged, let currentCommand, let previous = record.state.captureProfile {
@@ -201,7 +212,7 @@ enum ClaudeConnection {
             oldStateData = nil
         }
         let managedCommand = wrapperCommand(directory.resolvingSymlinksInPath().appendingPathComponent(".quotabar"))
-        if currentlyManaged, oldState == nil {
+        if oldState == nil, let currentCommand, referencesWrapper(currentCommand, root: root) {
             throw SetupError(
                 message:
                     "The saved Claude connection is incomplete. Restore the previous status line and connect again.")
@@ -306,14 +317,13 @@ enum ClaudeConnection {
         }
 
         func recover(in directory: URL, root: URL) throws {
-            let managed = ["statusline.sh", "previous-settings.json", "uninstall.sh", helperName]
             for parent in [root, directory] {
                 let names = try FileManager.default.contentsOfDirectory(atPath: parent.path)
                 for name in names where name.hasPrefix(prefix) {
                     let original = String(name.dropFirst(prefix.count))
                     let recognized =
                         parent == root
-                        ? managed.contains(original)
+                        ? managedNames.contains(original) && original != "state.json"
                         : original == ".quotabar-connection.lock" || isLegacyBackup(original)
                     if recognized {
                         staged.append((parent.appendingPathComponent(original), parent.appendingPathComponent(name)))
@@ -343,6 +353,40 @@ enum ClaudeConnection {
                 guard unlink(file.saved.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
             }
         }
+    }
+
+    private static let managedNames: Set<String> = [
+        "state.json", "statusline.sh", "previous-settings.json", "uninstall.sh", helperName,
+    ]
+
+    private static let retiredPrefix = ".quotabar-disconnected-"
+
+    // Retire the verified record outside .quotabar before attempting rmdir. Its content-addressed
+    // name lets the next connect or disconnect reclaim it even if the process has already removed the folder.
+    private static func retiredRecords(in directory: URL) throws -> [URL] {
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        return names.compactMap { name in
+            guard name.hasPrefix(retiredPrefix), name.utf8.count == retiredPrefix.utf8.count + 64 else { return nil }
+            let file = directory.appendingPathComponent(name)
+            guard let bytes = try? read(file), name == retiredPrefix + digest(bytes),
+                let state = try? JSONDecoder().decode(State.self, from: bytes), state.marker == marker,
+                state.disconnecting.flatMap(UUID.init(uuidString:)) != nil
+            else { return nil }
+            return file
+        }
+    }
+
+    private static func finishRetirement(in directory: URL) throws -> Bool {
+        let retired = try retiredRecords(in: directory)
+        guard !retired.isEmpty else { return false }
+        let root = directory.appendingPathComponent(".quotabar")
+        if rmdir(root.path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+        for file in retired {
+            guard unlink(file.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        }
+        return true
     }
 
     private struct LegacyFiles {
@@ -438,7 +482,9 @@ enum ClaudeConnection {
     static func disconnect(directory: URL, observe: ClaudeSettingsCommit.Observer? = nil) throws {
         try withProfileLock(directory) { directory in
             let root = directory.appendingPathComponent(".quotabar")
+            let finished = try finishRetirement(in: directory)
             guard canDisconnect(directory: directory) else {
+                if finished { return }
                 throw SetupError(
                     message: "QuotaBar couldn’t find its connection record in the selected Claude profile.")
             }
@@ -528,8 +574,11 @@ enum ClaudeConnection {
                 throw error
             }
             try removals.discard()
-            try removeVerifiedFile(stateURL, expected: cleanupRecord)
-            if rmdir(root.path) != 0 && errno != ENOTEMPTY { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            let retired = directory.appendingPathComponent(retiredPrefix + digest(cleanupRecord))
+            try ClaudeSettingsCommit.apply(
+                nil, replacing: cleanupRecord, at: stateURL, stagedRemoval: retired, observe: nil)
+            try observe?(.retired)
+            _ = try finishRetirement(in: directory)
         }
     }
 
