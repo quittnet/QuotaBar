@@ -58,7 +58,7 @@ private struct CompletedReset: Codable, Equatable {
 
 @MainActor
 final class UsageResets {
-    enum Phase { case ready, confirming, submitting, uncertain, storageUnavailable }
+    enum Phase { case ready, confirming, submitting, uncertain, busy, storageUnavailable }
 
     fileprivate struct Fence: Codable, Equatable {
         let generation: UUID
@@ -131,6 +131,53 @@ final class UsageResets {
         var errorDescription: String? { message }
     }
 
+    private enum RecordFailure: LocalizedError, Equatable {
+        case busy, storage, lock, directory
+        case damaged(String)
+
+        init(_ error: Error) {
+            if let failure = error as? Self {
+                self = failure
+            } else if error is DecodingError {
+                self = .unreadableRecord
+            } else {
+                self = .storage
+            }
+        }
+
+        static let unreadableRecord = Self.damaged(
+            "QuotaBar couldn’t read the saved reset records. Review the saved reset before continuing.")
+
+        var errorDescription: String? {
+            switch self {
+            case .busy: return "Another QuotaBar window is using a reset. Refresh limits when it finishes."
+            case .storage:
+                return
+                    "QuotaBar can’t access its local reset records. Check free space and read/write access in ~/Library/Application Support/app.quotabar.QuotaBar, then refresh limits."
+            case .lock:
+                return
+                    "QuotaBar can’t open its reset lock. Check that pending-reset.json.lock in ~/Library/Application Support/app.quotabar.QuotaBar is a regular file owned and writable by you, then refresh limits."
+            case .directory:
+                return
+                    "Check that ~/Library/Application Support/app.quotabar.QuotaBar is a folder owned by you with write access restricted to your user, then refresh limits."
+            case .damaged(let message): return message
+            }
+        }
+    }
+
+    private var canReviewDamagedRecord = false
+    private var needsWriteCheck = false
+    private var accessGeneration: UInt64 = 0
+
+    private func blockResets(_ failure: RecordFailure) {
+        verifiedBalance = nil
+        selection = nil
+        if failure != .busy { accessGeneration &+= 1 }
+        phase = failure == .busy ? .busy : .storageUnavailable
+        if case .damaged = failure { canReviewDamagedRecord = true } else { canReviewDamagedRecord = false }
+        notice = failure.errorDescription
+    }
+
     private var fenceFile: URL { file.appendingPathExtension("recovery") }
     private var recoveryFence: Fence?
     private var confirmationFence: Fence?
@@ -139,6 +186,8 @@ final class UsageResets {
         fileprivate let id: UUID?
         fileprivate let historyID: UUID?
         fileprivate var valid: Bool { historyID != nil }
+        fileprivate let access: UInt64
+        fileprivate let busy: Bool
         fileprivate let receipts: [CompletedReset]
     }
 
@@ -149,20 +198,28 @@ final class UsageResets {
             let directory = file.deletingLastPathComponent()
             let fd = try openLock(createDirectoryIfMissing: true)
             defer { close(fd) }
-            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileLocking) }
+            try Self.lockExclusively(fd)
             let fence = try Self.read(Fence.self, at: fenceFile)
-            guard fence.map({ $0.time <= Date() }) ?? true else { throw CocoaError(.fileReadCorruptFile) }
+            if let fence, fence.time > Date() { throw Self.futureFence }
             let history = try Self.read(ReceiptHistory.self, at: completedFile)
             let historyID = history?.id ?? UUID()
             let receipts = history?.receipts ?? []
-            if history?.id == nil {
+            if history?.id == nil || needsWriteCheck {
                 // Publish participation before starting the provider read. A legacy writer
                 // uses this same lock and cannot mistake the upgraded envelope for no receipt.
                 try Self.syncDirectory(directory.deletingLastPathComponent())
+                // A failed write must also succeed locally before this refresh can verify a balance.
                 try writeCompletions(receipts, historyID: historyID)
+                needsWriteCheck = false
             }
-            return ReadGeneration(id: fence?.generation, historyID: historyID, receipts: receipts)
-        } catch { return ReadGeneration(id: nil, historyID: nil, receipts: []) }
+            return ReadGeneration(
+                id: fence?.generation, historyID: historyID, access: accessGeneration, busy: false, receipts: receipts)
+        } catch {
+            let failure = RecordFailure(error)
+            if phase != .submitting, failure != .busy { blockResets(failure) }
+            return ReadGeneration(
+                id: nil, historyID: nil, access: accessGeneration, busy: failure == .busy, receipts: [])
+        }
     }
 
     private struct VerifiedBalance: Equatable {
@@ -218,6 +275,8 @@ final class UsageResets {
     private(set) var phase: Phase = .ready
     // Each confirmation is distinct, including a second review of the same pending request.
     private(set) var confirmationGeneration: UInt64 = 0
+    private static let futureFence = RecordFailure.damaged(
+        "The recovery record is dated in the future. Check the system clock and review the record.")
     private static let retryNotice = "The last reset is unconfirmed. Retry the same request to check it."
     private static let differentAccountNotice = "Return to the original Codex account to check the pending reset."
     private var actionNotice: String?
@@ -276,8 +335,7 @@ final class UsageResets {
             if latest != recoveryFence { verifiedBalance = nil }
             recoveryFence = latest
             if let latest, latest.time > Date() {
-                throw RecoveryFailure(
-                    "The recovery record is dated in the future. Check the system clock and review the record.")
+                throw Self.futureFence
             }
             let receipts = try readCompletions()
             knownReceipts = receipts
@@ -298,9 +356,8 @@ final class UsageResets {
                         try FileManager.default.removeItem(at: file)
                         try Self.syncDirectory(directory)
                     } catch {
-                        throw RecoveryFailure(
-                            "Reset applied. QuotaBar couldn’t clear the saved request. Restore write access and refresh."
-                        )
+                        needsWriteCheck = true
+                        throw RecordFailure.storage
                     }
                 } else {
                     if pending != saved || phase != .uncertain {
@@ -320,8 +377,7 @@ final class UsageResets {
             phase = .ready
             notice = nil
         } catch {
-            phase = .storageUnavailable
-            notice = (error as? RecoveryFailure)?.message ?? "The saved reset records could not be read."
+            blockResets(RecordFailure(error))
         }
     }
 
@@ -339,15 +395,20 @@ final class UsageResets {
             throw POSIXError(.init(rawValue: errno) ?? .EIO)
         }
         guard (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == geteuid(), info.st_mode & 0o022 == 0 else {
-            throw RecoveryFailure("The reset record folder must be an owned directory with restricted write access.")
+            throw RecordFailure.directory
         }
         return true
     }
 
     private static func read<Value: Decodable>(_ type: Value.Type, at file: URL) throws -> Value? {
         guard try recordDirectoryExists(file.deletingLastPathComponent()) else { return nil }
-        guard let data = try PrivateFile.read(file, maximumBytes: maximumRecordBytes) else { return nil }
-        return try JSONDecoder().decode(type, from: data)
+        do {
+            guard let data = try PrivateFile.read(file, maximumBytes: maximumRecordBytes) else { return nil }
+            return try JSONDecoder().decode(type, from: data)
+        } catch let error as CocoaError where error.code == .fileReadUnknown {
+            if let stamp = try FileStamp(file), stamp.size > maximumRecordBytes { throw RecordFailure.unreadableRecord }
+            throw RecordFailure.storage
+        }
     }
 
     private func openLock(createDirectoryIfMissing: Bool = false) throws -> Int32 {
@@ -360,15 +421,24 @@ final class UsageResets {
         }
         let lockPath = file.appendingPathExtension("lock").path
         let descriptor = open(lockPath, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        guard descriptor >= 0 else { throw RecordFailure.lock }
         var info = stat()
         guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_uid == geteuid(),
             info.st_nlink == 1
         else {
             close(descriptor)
-            throw CocoaError(.fileWriteUnknown)
+            throw RecordFailure.lock
         }
         return descriptor
+    }
+
+    private static func lockExclusively(_ fd: Int32) throws {
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            let code = errno
+            if code == EINTR { continue }
+            if code == EWOULDBLOCK { throw RecordFailure.busy }
+            throw RecordFailure.lock
+        }
     }
 
     // Older app versions delete a verified receipt. Use a distinct root object so they
@@ -481,13 +551,8 @@ final class UsageResets {
         guard phase == .confirming, let attempt = selection, let reading = display.reading else { return nil }
         do {
             let fd = try openLock(createDirectoryIfMissing: true)
-            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-                close(fd)
-                cancel()
-                notice = "Another QuotaBar window is using a reset."
-                return nil
-            }
             lockFD = fd
+            try Self.lockExclusively(fd)
             // A newly created application-support folder also needs its name published.
             try Self.syncDirectory(file.deletingLastPathComponent().deletingLastPathComponent())
             let currentFence = try Self.read(Fence.self, at: fenceFile)
@@ -495,7 +560,7 @@ final class UsageResets {
                 releaseLock()
                 cancel()
                 restore()
-                if phase != .storageUnavailable {
+                if phase != .storageUnavailable && phase != .busy {
                     notice =
                         "A reset record was recovered. Refresh the account and balance, then review a new confirmation."
                 }
@@ -543,10 +608,13 @@ final class UsageResets {
         } catch {
             releaseLock()
             cancel()
-            // The record may have changed since the confirmation was opened. Reclassify it
-            // so a damaged pending request, receipt or fence can be reviewed in this session.
-            restore()
-            if phase == .ready { notice = "QuotaBar couldn’t save this request. Try again." }
+            let failure = RecordFailure(error)
+            if failure == .storage { needsWriteCheck = true }
+            if failure == .busy, phase == .uncertain {
+                notice = failure.errorDescription
+            } else {
+                blockResets(failure)
+            }
             return nil
         }
         retryingSubmission = pending != nil
@@ -611,16 +679,16 @@ final class UsageResets {
             pending = nil
             phase = .ready
         } catch {
-            phase = .uncertain
-            notice = "The request finished, but its saved record could not be cleared."
-            if outcome == .reset { restore(holdingLock: true) }
+            let failure = RecordFailure(error)
+            if failure == .storage { needsWriteCheck = true }
+            blockResets(failure)
         }
     }
 
     func canReviewRecovery(_ display: QuotaDisplay) -> Bool {
-        if phase != .submitting, phase != .confirming, let recoveryFence, recoveryFence.time > Date() { return true }
+        if phase == .ready || phase == .uncertain, let recoveryFence, recoveryFence.time > Date() { return true }
         switch phase {
-        case .storageUnavailable: return true
+        case .storageUnavailable: return canReviewDamagedRecord
         case .uncertain:
             guard let pending, pending.hasBoundOwner else { return true }
             return !display.stale && !display.refreshing && (display.reading.map(pending.matchesOwner) ?? false)
@@ -628,7 +696,7 @@ final class UsageResets {
             guard !display.stale, !display.refreshing, let receipt = completedBalance, let reading = display.reading
             else { return false }
             return receipt.account == nil || receipt.account == reading.resetOwner(for: receipt.credit)
-        case .submitting, .confirming: return false
+        case .submitting, .confirming, .busy: return false
         }
     }
 
@@ -683,9 +751,7 @@ final class UsageResets {
         guard phase != .submitting, lockFD < 0 else { throw RecoveryFailure("A reset is still in progress.") }
         let fd = try openLock()
         defer { close(fd) }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-            throw RecoveryFailure("Another QuotaBar window is using a reset.")
-        }
+        try Self.lockExclusively(fd)
         return try body()
     }
 
@@ -831,8 +897,13 @@ final class UsageResets {
         clearUnverifiedBalanceNotice(for: reading)
         balanceNoticeOwner?.verifyOnNextRead = false
         guard phase != .submitting else { return }
-        if phase == .uncertain || phase == .storageUnavailable || !generation.valid {
+        // A refresh started before a local failure cannot establish that access has been restored.
+        guard generation.access == accessGeneration,
+            generation.valid || (generation.busy && phase != .storageUnavailable)
+        else { return }
+        if phase == .uncertain || phase == .storageUnavailable || phase == .busy || generation.busy {
             restore()
+            if generation.busy && phase == .ready && completedBalance == nil { blockResets(.busy) }
         }
         verifiedBalance = nil
         do {
@@ -864,8 +935,7 @@ final class UsageResets {
                 return
             }
         } catch {
-            phase = .storageUnavailable
-            notice = "QuotaBar couldn’t verify the saved reset records."
+            blockResets(RecordFailure(error))
             return
         }
         guard phase == .ready || phase == .confirming || phase == .uncertain else { return }
@@ -891,9 +961,8 @@ final class UsageResets {
             if phase != .uncertain, relevant.contains(where: canReconcile) {
                 let fd = try openLock()
                 defer { close(fd) }
-                guard flock(fd, LOCK_EX | LOCK_NB) == 0,
-                    try Self.read(Fence.self, at: fenceFile) == recoveryFence
-                else { return }
+                try Self.lockExclusively(fd)
+                guard try Self.read(Fence.self, at: fenceFile) == recoveryFence else { return }
                 guard let latestHistory = try Self.read(ReceiptHistory.self, at: completedFile),
                     latestHistory.id == historyID, update(latestHistory.receipts) == startedWith
                 else { return }
@@ -907,8 +976,7 @@ final class UsageResets {
             verifiedHistoryID = historyID
             verifiedBalance = VerifiedBalance(reading, receipts: knownReceipts)
         } catch {
-            phase = .storageUnavailable
-            notice = "QuotaBar couldn’t verify the saved reset balance."
+            blockResets(RecordFailure(error))
         }
     }
 }

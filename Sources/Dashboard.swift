@@ -733,7 +733,7 @@ struct Dashboard: View {
 
     /// The available reset count shown on the Usage resets heading row, when the balance is current.
     private var resetCountText: String? {
-        guard resetPhase != .confirming, !resetBalanceUnconfirmed, !display.stale,
+        guard resetPhase == .ready, !resetBalanceUnconfirmed, !display.stale,
             let credits = display.reading?.resetCredits
         else { return nil }
         return "\(credits.availableCount(at: display.now)) available"
@@ -741,7 +741,7 @@ struct Dashboard: View {
 
     /// Whether the ordinary Use Reset button shows, beside the Usage resets heading.
     private var showsUseResetButton: Bool {
-        guard resetPhase != .confirming, resetPhase != .submitting, resetPhase != .uncertain,
+        guard resetPhase == .ready,
             let credits = display.reading?.resetCredits
         else { return false }
         return credits.canClaim(at: display.now)
@@ -766,15 +766,18 @@ struct Dashboard: View {
                         .buttonStyle(.borderedProminent)
                 }
             } else {
-                if resetBalanceUnconfirmed {
-                    Text("Waiting for Codex to confirm the reset balance.").font(.callout).foregroundStyle(.secondary)
-                } else if display.stale && display.reading?.resetCredits != nil {
-                    Text("Refresh to check your reset balance.").font(.callout).foregroundStyle(.secondary)
-                } else if let nextExpiry = display.reading?.resetCredits?.nextExpiration(at: display.now) {
-                    // The count sits beside Use Reset on the heading row; the expiry gets its own line.
-                    Text("Next known expiry " + nextExpiry.formatted(.dateTime.month(.abbreviated).day()))
-                        .font(.callout).foregroundStyle(.secondary)
-                        .help("Expires " + nextExpiry.formatted(date: .long, time: .shortened))
+                if resetPhase != .storageUnavailable && resetPhase != .busy {
+                    if resetBalanceUnconfirmed {
+                        Text("Waiting for Codex to confirm the reset balance.").font(.callout).foregroundStyle(
+                            .secondary)
+                    } else if display.stale && display.reading?.resetCredits != nil {
+                        Text("Refresh to check your reset balance.").font(.callout).foregroundStyle(.secondary)
+                    } else if let nextExpiry = display.reading?.resetCredits?.nextExpiration(at: display.now) {
+                        // The count sits beside Use Reset on the heading row; the expiry gets its own line.
+                        Text("Next known expiry " + nextExpiry.formatted(.dateTime.month(.abbreviated).day()))
+                            .font(.callout).foregroundStyle(.secondary)
+                            .help("Expires " + nextExpiry.formatted(date: .long, time: .shortened))
+                    }
                 }
                 if let resetNotice {
                     Text(resetNotice).font(.callout).foregroundStyle(.secondary)
