@@ -257,16 +257,23 @@ enum PresentationChecks {
             QuotaDisplay.paceForecastText(forecast, now: now, calendar: utc, locale: locale)
                 .replacingOccurrences(of: "\u{202F}", with: " ")
         }
-        // The amount at reset follows the percentage mode, in whole numbers that never round a partly used
-        // window to 0% or 100%. Reaching 100% exactly at the reset says so.
+        // Forecasts below 1% or above 99% keep the direction of the bound in both percentage modes.
         func atReset(_ used: Double, _ mode: PercentageMode = .remaining) -> String {
             QuotaDisplay.paceForecastText(.lastsUntilReset(usedAtReset: used), now: now, mode: mode)
         }
         precondition(atReset(75) == "At this pace, ~25% left at reset")
         precondition(atReset(75, .used) == "At this pace, ~75% used at reset")
         precondition(atReset(12.5) == "At this pace, ~87% left at reset", atReset(12.5))
-        precondition(atReset(99.8) == "At this pace, ~1% left at reset" && atReset(99.8, .used).contains("~99% used"))
-        precondition(atReset(0.2) == "At this pace, ~99% left at reset" && atReset(0.2, .used).contains("~1% used"))
+        for used in [99.01, 99.8, 100.0.nextDown] {
+            precondition(atReset(used) == "At this pace, less than 1% left at reset")
+            precondition(atReset(used, .used) == "At this pace, more than 99% used at reset")
+        }
+        for used in [Double.leastNonzeroMagnitude, 0.2, 0.99] {
+            precondition(atReset(used) == "At this pace, more than 99% left at reset")
+            precondition(atReset(used, .used) == "At this pace, less than 1% used at reset")
+        }
+        precondition(atReset(99) == "At this pace, ~1% left at reset")
+        precondition(atReset(1, .used) == "At this pace, ~1% used at reset")
         precondition(atReset(100) == "At this pace, runs out right at reset" && atReset(100, .used) == atReset(100))
         precondition(text(.mayRunOutNow) == "At this pace, may run out any time")
         let nextWeek = text(.runsOut(now + 7 * 86_400))
@@ -346,6 +353,10 @@ enum PresentationChecks {
         let short = QuotaDisplay.shortPaceForecastText
         precondition(short("At this pace, runs out ~1:39 AM") == "Runs out ~1:39 AM")
         precondition(short("At this pace, ~87% left at reset") == "~87% left at reset")
+        precondition(short(atReset(99.8)) == "<1% left at reset")
+        precondition(short(atReset(99.8, .used)) == ">99% used at reset")
+        precondition(short(atReset(0.2)) == ">99% left at reset")
+        precondition(short(atReset(0.2, .used)) == "<1% used at reset")
         precondition(short("At this pace, may run out any time") == "May run out any time")
         precondition(short("Something else") == "Something else")
         let english = Locale(identifier: "en_US")

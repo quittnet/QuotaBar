@@ -151,10 +151,17 @@ struct QuotaDisplay {
         switch forecast {
         case .lastsUntilReset(let usedAtReset):
             guard usedAtReset < 100 else { return "At this pace, runs out right at reset" }
-            // Round once, so the two modes always add up to 100. A partly used window never shows 0% or 100%.
-            let used = min(99, max(1, Int(usedAtReset.rounded())))
-            let whole = mode == .remaining ? 100 - used : used
-            return "At this pace, ~\(whole)% " + (mode == .remaining ? "left" : "used") + " at reset"
+            let amount: String
+            if usedAtReset < 1 {
+                amount = mode == .remaining ? "more than 99%" : "less than 1%"
+            } else if usedAtReset > 99 {
+                amount = mode == .remaining ? "less than 1%" : "more than 99%"
+            } else {
+                // Round once so the two whole-number estimates add up to 100.
+                let used = Int(usedAtReset.rounded())
+                amount = "~\(mode == .remaining ? 100 - used : used)%"
+            }
+            return "At this pace, " + amount + (mode == .remaining ? " left" : " used") + " at reset"
         case .mayRunOutNow:
             return "At this pace, may run out any time"
         case .runsOut(let date):
@@ -208,6 +215,8 @@ struct QuotaDisplay {
         let lead = "At this pace, "
         guard text.hasPrefix(lead) else { return text }
         let rest = text.dropFirst(lead.count)
+            .replacingOccurrences(of: "less than ", with: "<")
+            .replacingOccurrences(of: "more than ", with: ">")
         return rest.prefix(1).uppercased() + rest.dropFirst()
     }
 
