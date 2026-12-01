@@ -25,11 +25,9 @@ enum ClaudeQuotaSource {
     static func cacheFile(for profile: URL, configuration: String? = ClaudeProfile.childConfigurationDirectory()) -> URL
     {
         let path = profile.resolvingSymlinksInPath().standardizedFileURL.path
-        let normal = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
-            .resolvingSymlinksInPath().standardizedFileURL.path
-        // Claude can sign into different accounts using the same normal folder.
-        // Older path-only entries for that folder cannot be attributed to either sign-in.
-        let identity = path == normal ? path + "\0" + (configuration ?? "") : path
+        // Claude's keychain depends on the literal configuration even when aliases resolve to one folder.
+        // A path-only cache from an older build cannot be attributed to a sign-in.
+        let identity = path + "\0" + (configuration ?? "")
         let key = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
         return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("app.quotabar.QuotaBar/claude", isDirectory: true)

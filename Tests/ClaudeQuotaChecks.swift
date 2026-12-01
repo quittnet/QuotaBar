@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -213,6 +214,13 @@ struct ClaudeQuotaChecks {
                 currentDate: { start.addingTimeInterval(2) })
             let malformedReading = try ClaudeQuotaSource.read(file: idleFile, now: start.addingTimeInterval(2))
             precondition(malformedReading == nil)
+        }
+        // No sign-in may reuse the old cache named solely for this custom directory.
+        let oldPath = directory.resolvingSymlinksInPath().standardizedFileURL.path
+        let oldKey = SHA256.hash(data: Data(oldPath.utf8)).map { String(format: "%02x", $0) }.joined()
+        for configuration in [nil, directory.path] {
+            let file = ClaudeQuotaSource.cacheFile(for: directory, configuration: configuration)
+            precondition(file.lastPathComponent != oldKey + ".json")
         }
         try checkRenewedPeriods(in: directory, start: start)
         try checkOverlappingClockCorrection(in: directory, start: start)

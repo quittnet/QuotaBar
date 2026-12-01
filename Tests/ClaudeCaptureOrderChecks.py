@@ -44,12 +44,14 @@ def check_overlap(binary, root, older_payload, expected_status):
     assert json.loads(cache.read_bytes())["limits"]["five_hour"]["used_percentage"] == 36
 
 
-def check_sign_ins(binary, root):
+def check_sign_ins(binary, root, first, second, capture_profile=None):
     env = {"HOME": str(root), "CFFIXED_USER_HOME": str(root), "CODEX_HOME": str(root / ".codex"), "PATH": os.defpath}
     command = [binary, "--capture-claude-quota"]
-    for config, used in ((None, 12), (str(root / ".claude"), 36), (None, 48)):
+    if capture_profile is not None:
+        env["QUOTABAR_CAPTURE_PROFILE"] = str(capture_profile)
+    for config, used in ((first, 12), (second, 36), (first, 48)):
         if config is not None:
-            env["CLAUDE_CONFIG_DIR"] = config
+            env["CLAUDE_CONFIG_DIR"] = str(config)
         else:
             env.pop("CLAUDE_CONFIG_DIR", None)
         subprocess.run(command, input=payload(used), env=env, check=True, timeout=10)
@@ -71,6 +73,17 @@ if __name__ == "__main__":
                 signal.alarm(0)
     print("Overlapping older valid, malformed and oversized inputs preserved the newer Claude percentage.")
     with TemporaryDirectory(prefix="quotabar-sign-in-") as directory:
-        (Path(directory) / ".claude").mkdir()
-        check_sign_ins(sys.argv[1], Path(directory))
+        root = Path(directory)
+        (root / ".claude").mkdir()
+        check_sign_ins(sys.argv[1], root, None, root / ".claude")
     print("Implicit and explicit sign-ins sharing the normal Claude folder kept independent percentages.")
+    with TemporaryDirectory(prefix="quotabar-custom-sign-in-") as directory:
+        root = Path(directory)
+        profile = root / "profile"
+        profile.mkdir()
+        aliases = [root / "first", root / "second"]
+        for alias in aliases:
+            alias.symlink_to(profile, target_is_directory=True)
+        # Both sessions run the same installed wrapper, tagged with the same profile directory.
+        check_sign_ins(sys.argv[1], root, *aliases, capture_profile=profile)
+    print("Two aliases for one custom Claude folder kept independent percentages.")
