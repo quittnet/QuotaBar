@@ -9,12 +9,18 @@ concurrency:
   group: quotabar-feature-audit
   cancel-in-progress: true
 jobs:
-  offline-checks:
-    runs-on: macos-26
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [lint, stress, stress-gui]
+    runs-on: macos-15
     timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - run: ./check.sh --lint
-      - run: ./check.sh --stress
+      - run: xcrun swiftc --version
+      - run: ./check.sh --${{ matrix.check }}
