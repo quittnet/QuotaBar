@@ -1121,8 +1121,11 @@ struct ClaudeConnectionChecks {
         try ClaudeConnection.connect(directory: reselected, executable: executable)
         precondition(ClaudeConnection.isConfigured(directory: reselected))
 
-        for keepNote in [false, true] {
-            let profile = root.appendingPathComponent("retired-" + String(keepNote))
+        for (name, keepNote, resumeDisconnect) in [
+            ("personal-file", true, true), ("resume-without-folder", false, true),
+            ("reconnect-without-folder", false, false),
+        ] {
+            let profile = root.appendingPathComponent("retired-" + name)
             try ClaudeConnection.connect(directory: profile, executable: executable)
             let folder = profile.appendingPathComponent(".quotabar")
             let note = folder.appendingPathComponent("personal.txt")
@@ -1131,13 +1134,21 @@ struct ClaudeConnectionChecks {
             try interrupt(profile, at: "retired")
             precondition(!files.fileExists(atPath: folder.appendingPathComponent("state.json").path))
             precondition(ClaudeConnection.canDisconnect(directory: profile))
-            if keepNote {
-                try ClaudeConnection.disconnect(directory: profile)
-                try check(try files.contentsOfDirectory(atPath: profile.path) == [".quotabar"])
-                try check(try files.contentsOfDirectory(atPath: folder.path) == ["personal.txt"])
-            } else {
+            if !keepNote {
                 // A process can also exit after removing the empty folder but before disposing of the record.
                 precondition(rmdir(folder.path) == 0)
+                precondition(ClaudeConnection.canDisconnect(directory: profile))
+            }
+            if resumeDisconnect {
+                let unrelated = profile.appendingPathComponent(
+                    ".quotabar-disconnected-" + String(repeating: "0", count: 64))
+                try noteBytes.write(to: unrelated)
+                try ClaudeConnection.disconnect(directory: profile)
+                precondition(!ClaudeConnection.canDisconnect(directory: profile))
+                try check(try Data(contentsOf: unrelated) == noteBytes)
+                try files.removeItem(at: unrelated)
+                try check(try files.contentsOfDirectory(atPath: profile.path) == (keepNote ? [".quotabar"] : []))
+                if keepNote { try check(try files.contentsOfDirectory(atPath: folder.path) == ["personal.txt"]) }
             }
             try ClaudeConnection.connect(directory: profile, executable: executable)
             precondition(ClaudeConnection.isConfigured(directory: profile))

@@ -39,8 +39,14 @@ enum ClaudeConnection {
     static func canDisconnect(directory: URL) -> Bool {
         let root = directory.appendingPathComponent(".quotabar")
         var info = stat()
-        guard lstat(root.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return false }
-        return (try? loadState(root)) != nil || (try? retiredRecords(in: directory).isEmpty) == false
+        if lstat(root.path, &info) == 0 {
+            guard (info.st_mode & S_IFMT) == S_IFDIR else { return false }
+            if (try? loadState(root)) != nil { return true }
+        } else if errno != ENOENT {
+            return false
+        }
+        // The last cleanup record lives in the profile and can outlast its empty .quotabar folder.
+        return (try? retiredRecords(in: directory).isEmpty) == false
     }
 
     static func disconnect() throws { try disconnect(directory: directory) }
