@@ -88,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private let defaults: UserDefaults
     private let quotaNow: () -> Date
+    private let increaseContrast: () -> Bool
     private let readCodex: @Sendable (Bool) throws -> QuotaReading
     private let readClaude: @Sendable () throws -> QuotaReading?
     private let readLegacyClaude: @Sendable () throws -> QuotaReading?
@@ -108,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     init(
         resetStore: UsageResets? = nil, defaults: UserDefaults = .standard, monitorNetwork: Bool = true,
         quotaNow: @escaping () -> Date = Date.init,
+        increaseContrast: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast },
         readCodex: @escaping @Sendable (Bool) throws -> QuotaReading = {
             try QuotaSource.read(includeCountOnlyIdentity: $0)
         },
@@ -125,6 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         networkMonitor = monitorNetwork ? NetworkChanges() : nil
         self.defaults = defaults
         self.quotaNow = quotaNow
+        self.increaseContrast = increaseContrast
         self.readCodex = readCodex
         self.readClaude = readClaude
         self.readLegacyClaude = readLegacyClaude
@@ -199,12 +202,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.page = .usage
             self?.settingsTab = .dropdown
             self?.resets.cancel()
-            self?.updateLoadingAnimation()
+            self?.updateMenuBar()
             self?.scheduleTimers()
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(wokeUp),
             name: NSWorkspace.didWakeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(updateMenuBar),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         for name: Notification.Name in [.NSSystemClockDidChange, .NSSystemTimeZoneDidChange] {
             clockObservers.append(
                 NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -713,7 +719,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         provider == .codex && dropdown?.isVisible == true && detailsExpanded && page == .usage
     }
 
-    private func updateLoadingAnimation() {
+    @objc private func updateMenuBar(_ notification: Notification? = nil) {
         if let button = item?.button { renderMenuBar(button) }
     }
 
@@ -757,7 +763,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if menuLayout.showsBoth {
             let style = MenuBarBadges.Style(
                 codex: titles[0], claude: titles[1], logos: menuLayout.showsLogos, font: font,
-                appearance: button.effectiveAppearance)
+                appearance: button.effectiveAppearance, increaseContrast: increaseContrast())
             if badges == nil {
                 button.attributedTitle = NSAttributedString(string: "")
                 button.imagePosition = .imageOnly
@@ -785,8 +791,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let title: NSAttributedString
             if !menuLayout.showsLogos {
                 // Without a logo, the provider's color identifies the percentage.
-                title = MenuBarBadges.label(
-                    text, font: font, color: provider.menuBarColor(in: button.effectiveAppearance), loadingPhase: phase)
+                let color = provider.menuBarColor(in: button.effectiveAppearance, increaseContrast: increaseContrast())
+                title = MenuBarBadges.label(text, font: font, color: color, loadingPhase: phase)
             } else {
                 title =
                     text == MenuBarBadges.loadingDots
@@ -917,7 +923,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showDropdown(under button: NSStatusBarButton, fallback: DropdownPanel.AnchorGeometry? = nil) {
         dropdown.show(under: button, fallback: fallback)
         recordCLISetupIfPresented()
-        updateLoadingAnimation()
+        updateMenuBar()
         scheduleTimers()
     }
 
@@ -1009,7 +1015,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.refreshTrigger = .standard
         }
         refreshAndRestartTimer()
-        updateLoadingAnimation()
+        updateMenuBar()
     }
 
     private func refreshAndRestartTimer(_ trigger: RefreshTrigger = .standard) {
@@ -1248,7 +1254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if enabledProviders.contains(source) {
                 updateViews()
-                if state.missingCLI, !dropdown.isVisible, !defaults.bool(forKey: "didPresentCLISetup"),
+                if state.missingCLI, let dropdown, !dropdown.isVisible, !defaults.bool(forKey: "didPresentCLISetup"),
                     let button = item?.button
                 {
                     dropdown.presentPage(makePanel(forPresentation: true))

@@ -135,25 +135,62 @@ root=pathlib.Path(sys.argv[1]); port,sig=sys.argv[2:]
 (root/'feed/appcast.xml').write_text(f'''<?xml version="1.0" encoding="utf-8"?><rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><title>QuotaBar Test</title><item><title>Test Update</title><sparkle:version>2</sparkle:version><sparkle:shortVersionString>0.0.2</sparkle:shortVersionString><sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion><enclosure url="http://127.0.0.1:{port}/QuotaBar-macOS.zip" sparkle:edSignature="{sig}" length="{(root/'feed/QuotaBar-macOS.zip').stat().st_size}" type="application/octet-stream" /></item></channel></rss>''')
 PY
 "${sparkle}/bin/sign_update" --ed-key-file "${root}/private" "${root}/feed/appcast.xml"
+# Resolve the SwiftUI reminder through native Accessibility. System Events can
+# return specifiers for these children without being able to resolve them.
+cat > "${root}/ReminderAX.swift" <<'SWIFT'
+import ApplicationServices
+import Foundation
+
+func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
+    return value
+}
+
+func findReminder(in element: AXUIElement, titled title: String) -> AXUIElement? {
+    if attribute(element, kAXRoleAttribute) as? String == kAXButtonRole,
+        [kAXTitleAttribute, kAXDescriptionAttribute].contains(where: { attribute(element, $0) as? String == title })
+    {
+        return element
+    }
+    let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+    for child in children {
+        if let reminder = findReminder(in: child, titled: title) { return reminder }
+    }
+    return nil
+}
+
+guard AXIsProcessTrusted() else {
+    fputs("Enable Accessibility for the graphical test runner in System Settings → Privacy & Security.\n", stderr)
+    exit(1)
+}
+let application = AXUIElementCreateApplication(pid_t(CommandLine.arguments[1])!)
+let windows = attribute(application, kAXWindowsAttribute) as? [AXUIElement] ?? []
+let title = "Update to QuotaBar 0.0.2…"
+guard let panel = windows.first(where: { attribute($0, kAXTitleAttribute) as? String == "QuotaBar" }),
+    let reminder = findReminder(in: panel, titled: title)
+else {
+    fputs("The versioned update reminder was missing from the usage dropdown.\n", stderr)
+    exit(1)
+}
+let result = AXUIElementPerformAction(reminder, kAXPressAction as CFString)
+guard result == .success else {
+    fputs("Could not press the versioned update reminder (AX error \(result.rawValue)).\n", stderr)
+    exit(1)
+}
+SWIFT
+xcrun swiftc -module-cache-path "${root}/modules" "${root}/ReminderAX.swift" -o "${root}/reminder-ax"
 ui() {
     pid=$(cat "${root}/pid") || return 1
+    if [ "$1" = reminder ]; then
+        "${root}/reminder-ax" "${pid}"
+        return $?
+    fi
     osascript - "${pid}" "$1" <<'APPLESCRIPT'
 on run argv
     tell application "System Events"
         tell first application process whose unix id is (item 1 of argv as integer)
             if item 2 of argv is "read" then return value of every static text of window 1
-            if item 2 of argv is "reminder" then
-                set reminderTitle to "Update to QuotaBar 0.0.2…"
-                repeat with candidate in (entire contents of window "QuotaBar")
-                    if role of candidate is "AXButton" then
-                        if name of candidate is reminderTitle or description of candidate is reminderTitle then
-                            perform action "AXPress" of candidate
-                            return
-                        end if
-                    end if
-                end repeat
-                error "The versioned update reminder was missing from the usage dropdown."
-            end if
             click button (item 2 of argv) of window 1
         end tell
     end tell

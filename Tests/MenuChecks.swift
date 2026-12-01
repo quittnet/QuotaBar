@@ -129,10 +129,12 @@ enum MenuChecks {
         // Launch with Claude selected so the initial Codex reading must load in the background.
         preferences.set(UsageProvider.claude.rawValue, forKey: "selectedProvider")
         let resetStore = UsageResets(file: scratch.appendingPathComponent("pending.json"))
+        var increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         let controller = AppDelegate(
             resetStore: resetStore,
             defaults: preferences,
             monitorNetwork: false,
+            increaseContrast: { increaseContrast },
             readCodex: { includeCountOnlyIdentity in
                 guard useFixtures else {
                     return try QuotaSource.read(includeCountOnlyIdentity: includeCountOnlyIdentity)
@@ -615,7 +617,7 @@ enum MenuChecks {
                     let view = controller.dashboard.rootView
                     guard !view.display.refreshing, !view.countingTokens else { return }
                     precondition(view.display.windows.count == 2 && button.title == "84%")
-                    checkMenuBarContrast(controller, button: button)
+                    checkMenuBarContrast(controller, button: button) { increaseContrast = $0 }
                     precondition(view.display.windows.first { $0.minutes == 10_080 }?.remaining == 52)
                     precondition(button.accessibilityLabel()?.contains("Claude · 5-hour limit, 84%") == true)
                     checkContentFits(controller.dashboard, in: controller.dropdown)
@@ -1188,10 +1190,18 @@ enum MenuChecks {
         print("Provider choices persisted and the single menu badge followed the selected account.")
     }
 
-    @MainActor private static func checkMenuBarContrast(_ controller: AppDelegate, button: NSStatusBarButton) {
+    @MainActor private static func checkMenuBarContrast(
+        _ controller: AppDelegate, button: NSStatusBarButton, setIncreaseContrast: (Bool) -> Void
+    ) {
         let originalAppearance = button.appearance
         let originalLayout = controller.menuLayout
+        func changeContrast(_ increased: Bool) {
+            setIncreaseContrast(increased)
+            NSWorkspace.shared.notificationCenter.post(
+                name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: NSWorkspace.shared)
+        }
         defer {
+            changeContrast(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
             button.appearance = originalAppearance
             controller.dashboard.rootView.selectLayout(originalLayout)
         }
@@ -1200,45 +1210,73 @@ enum MenuChecks {
             channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
         }
         func claudeInk(in image: NSImage) -> NSColor {
-            guard !image.isTemplate, let data = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data)
-            else { preconditionFailure("Expected colored menu-bar badges.") }
-            // Claude is always the rightmost reading. Skip transparent padding and faint antialiased edges.
-            for x in (0..<bitmap.pixelsWide).reversed() {
+            guard !image.isTemplate, let data = image.tiffRepresentation,
+                let bitmap = NSBitmapImageRep(data: data)?.converting(to: .sRGB, renderingIntent: .default),
+                bitmap.bitsPerSample == 8, bitmap.samplesPerPixel == 4, bitmap.hasAlpha,
+                !bitmap.bitmapFormat.contains(.alphaFirst)
+            else { preconditionFailure("Expected an 8-bit sRGB badge image with RGBA samples.") }
+            // colorAt can label sRGB samples as Generic RGB. Read an opaque Claude stroke in the bitmap's own space.
+            var rgba = [0, 0, 0, 0]
+            for x in (bitmap.pixelsWide / 2..<bitmap.pixelsWide).reversed() {
                 for y in 0..<bitmap.pixelsHigh {
-                    if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.65 {
-                        return color
+                    bitmap.getPixel(&rgba, atX: x, y: y)
+                    if rgba[3] == 255 {
+                        return NSColor(
+                            srgbRed: CGFloat(rgba[0]) / 255, green: CGFloat(rgba[1]) / 255,
+                            blue: CGFloat(rgba[2]) / 255, alpha: 1)
                     }
                 }
             }
             preconditionFailure("Missing Claude text in the combined badge image.")
         }
 
-        let appearances: [(NSAppearance.Name, CGFloat, CGFloat)] = [
-            (.aqua, 0xcc / 255.0, 4.5), (.darkAqua, 0x44 / 255.0, 4.5),
-            (.accessibilityHighContrastAqua, 0xcc / 255.0, 7), (.accessibilityHighContrastDarkAqua, 0x44 / 255.0, 7),
+        let appearances: [(NSAppearance.Name, CGFloat)] = [
+            (.aqua, 0xcc / 255.0), (.darkAqua, 0x44 / 255.0),
         ]
         for layout in [MenuBarLayout.percentage, .bothPercentage] {
             controller.dashboard.rootView.selectLayout(layout)
-            for (name, background, minimum) in appearances {
+            for (name, background) in appearances {
                 button.appearance = NSAppearance(named: name)!
-                let ink: NSColor
-                if layout.showsBoth {
-                    ink = claudeInk(in: button.image!)
-                } else {
-                    let title = button.attributedTitle
-                    let color = title.attribute(.foregroundColor, at: 0, effectiveRange: nil) as! NSColor
-                    ink = color.usingColorSpace(.sRGB)!
-                    precondition(ink.alphaComponent == 1)
+                var standardContrast: CGFloat = 0
+                // Accessibility appearance names are match-only. Toggle the independent workspace option.
+                for increased in [false, true] {
+                    changeContrast(increased)
+                    let ink: NSColor
+                    if layout.showsBoth {
+                        ink = claudeInk(in: button.image!)
+                        let expected = UsageProvider.claude.menuBarColor(
+                            in: button.effectiveAppearance, increaseContrast: increased)
+                        let tolerance: CGFloat = 1.01 / 255
+                        precondition(
+                            abs(ink.redComponent - expected.redComponent) <= tolerance
+                                && abs(ink.greenComponent - expected.greenComponent) <= tolerance
+                                && abs(ink.blueComponent - expected.blueComponent) <= tolerance,
+                            "The combined badge's opaque Claude glyph changed color during rasterization.")
+                    } else {
+                        let title = button.attributedTitle
+                        let color = title.attribute(.foregroundColor, at: 0, effectiveRange: nil) as! NSColor
+                        ink = color.usingColorSpace(.sRGB)!
+                        precondition(ink.alphaComponent == 1)
+                    }
+                    precondition(ink.redComponent > ink.greenComponent && ink.greenComponent > ink.blueComponent)
+                    let text =
+                        0.2126 * linear(ink.redComponent) + 0.7152 * linear(ink.greenComponent)
+                        + 0.0722 * linear(ink.blueComponent)
+                    let bar = linear(background)
+                    let contrast = (max(text, bar) + 0.05) / (min(text, bar) + 0.05)
+                    let minimum: CGFloat = increased ? 7 : 4.5
+                    precondition(
+                        contrast >= minimum,
+                        "Claude text contrast was \(contrast) in \(layout) under \(name), expected \(minimum):1.")
+                    if increased {
+                        precondition(contrast > standardContrast)
+                    } else {
+                        standardContrast = contrast
+                    }
                 }
-                precondition(ink.redComponent > ink.greenComponent && ink.greenComponent > ink.blueComponent)
-                let text =
-                    0.2126 * linear(ink.redComponent) + 0.7152 * linear(ink.greenComponent)
-                    + 0.0722 * linear(ink.blueComponent)
-                let bar = linear(background)
-                let contrast = (max(text, bar) + 0.05) / (min(text, bar) + 0.05)
-                precondition(contrast >= minimum, "Claude text contrast was \(contrast) in \(layout) under \(name).")
             }
         }
+        print("Claude's percentage passed light and dark contrast checks in both layouts, including Increase Contrast.")
     }
 
     @MainActor private static func checkSingleProviderReopen(
@@ -1361,7 +1399,11 @@ enum MenuChecks {
 
     @MainActor private static func checkReportFooter(_ display: QuotaDisplay, in window: NSWindow) {
         guard let reading = display.reading else { preconditionFailure("Expected the selected provider's reading.") }
-        let expectedTime = display.reportTime(reading.fetchedAt)
+        let date = reading.fetchedAt
+        let expectedTime = display.reportTime(date)
+        let expectedStatus = display.stale ? "Last known" : "Limit updated"
+        let clock = date.formatted(date: .omitted, time: .shortened)
+        let clockSize = NSHostingView(rootView: Text(verbatim: clock).font(.caption).fixedSize()).fittingSize
         var row: [NSRect] = []
         func visit(_ node: AnyObject) {
             let readValue: (() -> Any?)? = node.accessibilityValue
@@ -1369,8 +1411,14 @@ enum MenuChecks {
             let label = node.accessibilityLabel?() ?? ""
             let identifier = node.accessibilityIdentifier?()
             if identifier == "limit-report-time" {
-                precondition(node.accessibilityRole?() == .staticText && value.contains(expectedTime))
-                row.append(node.accessibilityFrame?() ?? .zero)
+                precondition(
+                    node.accessibilityRole?() == .staticText && value.hasPrefix(expectedStatus)
+                        && value.hasSuffix(expectedTime))
+                let frame = node.accessibilityFrame?() ?? .zero
+                precondition(
+                    frame.width + 1 >= clockSize.width && frame.height + 1 >= clockSize.height,
+                    "The footer must have room for the localized clock time: \(frame), needed \(clockSize).")
+                row.append(frame)
             } else if node.accessibilityRole?() == .staticText && value.hasPrefix("Refresh")
                 || label == "Refresh limits and token totals" || identifier == "copy-expanded-usage"
                 || identifier == "open-settings"

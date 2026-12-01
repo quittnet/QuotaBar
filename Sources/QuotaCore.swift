@@ -274,14 +274,17 @@ struct ProviderCLIPaths {
         if ProviderExecutable.hasSelection(name, defaults: defaults) {
             return ProviderExecutable.selected(name, defaults: defaults)
         }
-        func verifiedTarget(_ alias: URL) -> URL? {
-            let target = alias.resolvingSymlinksInPath()
-            return ProviderExecutable.vendorSigned(target, name: name) ? target : nil
+        func firstVerifiedTarget(in candidates: some Sequence<URL>) -> URL? {
+            for alias in candidates {
+                let target = alias.resolvingSymlinksInPath()
+                if ProviderExecutable.vendorSigned(target, name: name) { return target }
+            }
+            return nil
         }
         func signed(in directories: [URL]) -> URL? {
-            directories.lazy.compactMap { verifiedTarget($0.appendingPathComponent(name, isDirectory: false)) }.first
+            firstVerifiedTarget(in: directories.lazy.map { $0.appendingPathComponent(name, isDirectory: false) })
         }
-        return preferred.lazy.compactMap(verifiedTarget).first
+        return firstVerifiedTarget(in: preferred)
             ?? signed(in: pathDirectories) ?? signed(in: localDirectories) ?? signed(in: nvmDirectories)
     }
 

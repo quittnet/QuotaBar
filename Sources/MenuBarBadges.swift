@@ -10,6 +10,7 @@ struct MenuBarBadges {
         let logos: Bool
         let font: NSFont
         let appearance: NSAppearance
+        let increaseContrast: Bool
     }
     let style: Style
     let image: NSImage
@@ -35,10 +36,11 @@ struct MenuBarBadges {
         let innerGap: CGFloat = logos ? 3 : 0
         let pairGap: CGFloat = 10
         let height: CGFloat = 18
-        let codexColor = logos ? NSColor.black : UsageProvider.codex.menuBarColor(in: style.appearance)
-        let claudeColor = logos ? NSColor.black : UsageProvider.claude.menuBarColor(in: style.appearance)
-        let first = Self.label(style.codex, font: style.font, color: codexColor, loadingPhase: loadingPhase)
-        let second = Self.label(style.claude, font: style.font, color: claudeColor, loadingPhase: loadingPhase)
+        func color(_ provider: UsageProvider) -> NSColor {
+            logos ? .black : provider.menuBarColor(in: style.appearance, increaseContrast: style.increaseContrast)
+        }
+        let first = Self.label(style.codex, font: style.font, color: color(.codex), loadingPhase: loadingPhase)
+        let second = Self.label(style.claude, font: style.font, color: color(.claude), loadingPhase: loadingPhase)
         let firstWidth = logoSide + innerGap + ceil(first.size().width)
         let secondStart = firstWidth + pairGap
         let width = secondStart + logoSide + innerGap + ceil(second.size().width)
@@ -70,21 +72,20 @@ struct MenuBarBadges {
 
 extension UsageProvider {
     /// The status item's appearance can differ from the app's appearance on a translucent menu bar.
-    func menuBarColor(in appearance: NSAppearance) -> NSColor {
+    func menuBarColor(in appearance: NSAppearance, increaseContrast: Bool) -> NSColor {
         guard self == .claude else { return .labelColor }
-        switch appearance.bestMatch(from: [
-            .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
-            .accessibilityHighContrastVibrantLight, .accessibilityHighContrastVibrantDark,
-            .aqua, .darkAqua, .vibrantLight, .vibrantDark,
-        ]) {
+        // The button supplies light or dark. Increase Contrast is a separate workspace display option.
+        switch appearance.bestMatch(from: [.aqua, .darkAqua, .vibrantLight, .vibrantDark]) {
         case .aqua, .vibrantLight:
+            if increaseContrast {
+                return NSColor(srgbRed: 0x59 / 255.0, green: 0x24 / 255.0, blue: 0x14 / 255.0, alpha: 1)
+            }
             return NSColor(srgbRed: 0x87 / 255.0, green: 0x38 / 255.0, blue: 0x1f / 255.0, alpha: 1)
         case .darkAqua, .vibrantDark:
+            if increaseContrast {
+                return NSColor(srgbRed: 1, green: 0xd9 / 255.0, blue: 0xc7 / 255.0, alpha: 1)
+            }
             return NSColor(srgbRed: 0xf6 / 255.0, green: 0xa0 / 255.0, blue: 0x80 / 255.0, alpha: 1)
-        case .accessibilityHighContrastAqua, .accessibilityHighContrastVibrantLight:
-            return NSColor(srgbRed: 0x59 / 255.0, green: 0x24 / 255.0, blue: 0x14 / 255.0, alpha: 1)
-        case .accessibilityHighContrastDarkAqua, .accessibilityHighContrastVibrantDark:
-            return NSColor(srgbRed: 1, green: 0xd9 / 255.0, blue: 0xc7 / 255.0, alpha: 1)
         default:
             return .labelColor
         }

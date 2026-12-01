@@ -635,7 +635,6 @@ final class TokenHistory {
                     }
                     continue
                 }
-                let matched = pending.contains { $0.tokens == last }
                 // Inline legacy forks can replay the parent prefix with fresh rollout timestamps.
                 // Counters written before the fork, or seen after a child-owned response, have dated evidence.
                 let inlineForkParent = hasLocalResponse ? nil : file.metadata?.inlineForkParent
@@ -673,6 +672,7 @@ final class TokenHistory {
                     }
                     continue
                 }
+                let matched = pending.contains { $0.tokens == last }
                 if matched && !sample.inherited {
                     // The same snapshot in an archived or forked copy may lack the response record.
                     identifiedSnapshots.insert(key)
@@ -769,16 +769,16 @@ final class TokenHistory {
         var weekTokens: Int64 = 0
         var yesterdayTokens: Int64 = 0
         var todayTokens: Int64 = 0
-        for entry in Array(responses.values) + Array(snapshots.values) {
-            guard entry.date.map({ $0 <= now }) ?? true else { continue }
+        func accumulate(_ entry: Contribution) {
+            guard entry.date.map({ $0 <= now }) ?? true else { return }
             hasRetainedUsage = true
             spend.record(
                 entry.usd, tokens: entry.tokens, date: entry.date, latestDate: entry.latestDate, now: now, days: days)
-            guard entry.tokens > 0 else { continue }
+            guard entry.tokens > 0 else { return }
             allTokens = cappedSum(allTokens, entry.tokens, partial: &partial)
             guard let date = entry.date else {
                 partial = true
-                continue
+                return
             }
             daily.add(entry.tokens, on: date, latestDate: entry.latestDate, partial: &partial)
             // A reverse match can place a response on either side of a period start. Count it only where
@@ -802,6 +802,8 @@ final class TokenHistory {
                 partial = true
             }
         }
+        responses.values.forEach(accumulate)
+        snapshots.values.forEach(accumulate)
         return TokenTotals(
             allTime: allTokens, month: monthTokens, week: weekTokens, yesterday: yesterdayTokens, today: todayTokens,
             partial: partial,

@@ -698,6 +698,8 @@ struct Dashboard: View {
         let time = display.reportTime(date)
         let lastKnown = display.provider == .claude ? "Last known Claude limit" : "Last known limit"
         let status = display.stale ? lastKnown + " · " + time : "Limit updated " + time
+        let shortStatus = display.stale ? "Last known" : "Updated"
+        let includeDate = !Calendar.current.isDate(date, inSameDayAs: display.now)
         return HStack(spacing: 4) {
             Group {
                 if isPresented && display.refreshing {
@@ -710,10 +712,16 @@ struct Dashboard: View {
             .frame(width: 12, height: 12)
             ViewThatFits(in: .horizontal) {
                 Text(verbatim: status)
-                Text(verbatim: (display.stale ? "Last known " : "Updated ") + time)
-                Text(date, format: .dateTime.year(.twoDigits).month(.twoDigits).day(.twoDigits).hour().minute())
+                Text(verbatim: shortStatus + " " + time)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: shortStatus)
+                    if includeDate {
+                        Text(date, format: Date.FormatStyle(date: .numeric, time: .omitted))
+                    }
+                    Text(date, format: Date.FormatStyle(date: .omitted, time: .shortened))
+                }
             }
-            .lineLimit(1)
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityRepresentation {
                 Text(verbatim: status).accessibilityIdentifier("limit-report-time")
             }
@@ -947,8 +955,10 @@ struct Dashboard: View {
 }
 
 private struct CopyUsageButton: View {
+    // Select the State property wrapper explicitly on command-line SDKs that also declare a State macro.
+    private typealias CopyFeedbackState = State<Bool>
     let copy: @MainActor () -> Bool
-    @State private var copied = false
+    @CopyFeedbackState private var copied = false
 
     var body: some View {
         Button {

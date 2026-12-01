@@ -21,11 +21,18 @@ struct DetailsDisclosureSlot: NSViewRepresentable {
 
 @MainActor
 final class DropdownPanel: NSPanel {
+    private final class DetailsDisclosureButton: NSButton {
+        override func accessibilityPerformPress() -> Bool {
+            guard isEnabled, window?.isVisible == true, !isHiddenOrHasHiddenAncestor, let action else { return false }
+            return sendAction(action, to: target)
+        }
+    }
+
     private let dashboard: NSHostingController<Dashboard>
     private var settingsDashboard: NSHostingController<Dashboard>?
     private let body = NSView()
     private let footer: NSHostingView<AnyView>
-    private let disclosure = NSButton(title: "Details", target: nil, action: nil)
+    private let disclosure = DetailsDisclosureButton(title: "Details", target: nil, action: nil)
     private weak var disclosureSlot: DetailsDisclosureSlot.Slot?
     private weak var anchor: NSStatusBarButton?
     private var anchorObservers: [NSObjectProtocol] = []
@@ -80,6 +87,7 @@ final class DropdownPanel: NSPanel {
         disclosure.imageHugsTitle = true
         disclosure.target = self
         disclosure.action = #selector(toggleDetails)
+        disclosure.setAccessibilityElement(true)
         disclosure.setAccessibilityIdentifier("details-disclosure")
         disclosure.setAccessibilityLabel("Details")
         disclosure.setAccessibilityRole(.disclosureTriangle)
@@ -244,7 +252,8 @@ final class DropdownPanel: NSPanel {
         }
         let width = min(ceil(size.width), limits.width)
         if showsFooter {
-            footer.rootView = AnyView(dashboard.rootView.footerControls)
+            // Measure at the displayed width so a wrapped timestamp has room in the panel and its copied image.
+            footer.rootView = AnyView(dashboard.rootView.footerControls.frame(width: width))
         } else if !footer.isHidden {
             footer.rootView = AnyView(EmptyView())
         }
