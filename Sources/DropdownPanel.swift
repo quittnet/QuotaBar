@@ -1,6 +1,64 @@
 import AppKit
 import SwiftUI
 
+/// Keep one content host while switching between the translucent and solid backdrops.
+private final class DropdownSurface: NSView {
+    private let effect = NSVisualEffectView()
+    var style = DropdownAppearance.glass {
+        didSet {
+            guard style != oldValue else { return }
+            effect.isHidden = style == .classic
+            needsDisplay = true
+        }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 18
+        layer?.cornerCurve = .circular
+        layer?.masksToBounds = true
+        effect.material = .popover
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.frame = bounds
+        effect.autoresizingMask = [.width, .height]
+        // Mask the material too: clipping its parent alone can leave square backdrop corners.
+        let mask = NSImage(size: NSSize(width: 37, height: 37), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 18, yRadius: 18).fill()
+            return true
+        }
+        mask.capInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
+        mask.resizingMode = .stretch
+        effect.maskImage = mask
+        addSubview(effect)
+        updateBackdropOpacity()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(updateBackdropOpacity),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func updateBackdropOpacity(_ notification: Notification? = nil) {
+        effect.alphaValue = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1 : 0.8
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = (style == .classic ? NSColor.windowBackgroundColor : .clear).cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
 /// SwiftUI lays out the button's two possible locations. AppKit keeps its responder and AX element mounted.
 struct DetailsDisclosureSlot: NSViewRepresentable {
     final class Slot: NSView {
@@ -21,7 +79,17 @@ struct DetailsDisclosureSlot: NSViewRepresentable {
 
 @MainActor
 final class DropdownPanel: NSPanel {
+    private final class SettingsHost: NSHostingController<Dashboard> {
+        override func viewDidLayout() {
+            super.viewDidLayout()
+            (view.window as? DropdownPanel)?.settingsDidLayout(self)
+        }
+    }
+
     private final class DetailsDisclosureButton: NSButton {
+        // Keep the disclosure in the key-view loop with the SwiftUI Details choices.
+        override var canBecomeKeyView: Bool { isEnabled && !isHiddenOrHasHiddenAncestor }
+
         override func accessibilityPerformPress() -> Bool {
             guard isEnabled, window?.isVisible == true, !isHiddenOrHasHiddenAncestor, let action else { return false }
             return sendAction(action, to: target)
@@ -29,6 +97,7 @@ final class DropdownPanel: NSPanel {
     }
 
     private let dashboard: NSHostingController<Dashboard>
+    private let surface = DropdownSurface(frame: .zero)
     private var settingsDashboard: NSHostingController<Dashboard>?
     private let body = NSView()
     private let footer: NSHostingView<AnyView>
@@ -37,6 +106,7 @@ final class DropdownPanel: NSPanel {
     private weak var anchor: NSStatusBarButton?
     private var anchorObservers: [NSObjectProtocol] = []
     private var fittedScreenSize: NSSize?
+    private var isFittingDashboard = false
     private var globalClick: Any?
     private var localMonitor: Any?
     var onDismiss: (() -> Void)?
@@ -57,24 +127,7 @@ final class DropdownPanel: NSPanel {
         backgroundColor = .clear
         hasShadow = true
 
-        let surface = NSVisualEffectView()
-        surface.material = .popover
-        surface.blendingMode = .behindWindow
-        surface.state = .active
-        surface.wantsLayer = true
-        surface.layer?.cornerRadius = 18
-        surface.layer?.cornerCurve = .circular
-        surface.layer?.masksToBounds = true
-        // Mask the material itself as well as its content. A layer-only clip can leave
-        // the window's native backdrop and shadow with rectangular corners.
-        let mask = NSImage(size: NSSize(width: 37, height: 37), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 18, yRadius: 18).fill()
-            return true
-        }
-        mask.capInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
-        mask.resizingMode = .stretch
-        surface.maskImage = mask
+        surface.style = dashboard.rootView.dropdownAppearance
 
         let container = NSViewController()
         container.view = surface
@@ -100,6 +153,7 @@ final class DropdownPanel: NSPanel {
     /// The primary dashboard remains the mounted page model and keeps its view/controller identity.
     /// The Settings controls stay in one native host. Hidden hosts do not enter fitting or event routing.
     func presentPage(_ model: Dashboard) {
+        surface.style = model.dropdownAppearance
         guard model.page == .settings else {
             hideSettings()
             dashboard.rootView = model
@@ -110,7 +164,7 @@ final class DropdownPanel: NSPanel {
             renderer = settingsDashboard
             renderer.rootView = model
         } else {
-            renderer = NSHostingController(rootView: model)
+            renderer = SettingsHost(rootView: model)
             renderer.sizingOptions = []
             settingsDashboard = renderer
             contentViewController?.addChild(renderer)
@@ -239,14 +293,34 @@ final class DropdownPanel: NSPanel {
         return bitmap.representation(using: .png, properties: [:])
     }
 
+    private func settingsDidLayout(_ host: SettingsHost) {
+        guard !isFittingDashboard, isVisible, !host.view.isHidden,
+            let previousSize = dashboard.rootView.hostedSettingsSize,
+            let anchor, let geometry = AnchorGeometry(anchor)
+        else { return }
+        // AppKit switches can adopt their small control size after the gear's click handler returns.
+        if host.sizeThatFits(in: geometry.limits.size) != previousSize {
+            fitToDashboard(at: geometry)
+        }
+    }
+
     private func fitToDashboard(at geometry: AnchorGeometry) {
+        isFittingDashboard = true
+        defer { isFittingDashboard = false }
         let limits = geometry.limits
-        dashboard.view.layoutSubtreeIfNeeded()
         let showsFooter = dashboard.rootView.page == .usage
         let renderer = dashboard.rootView.hostedSettingsSize == nil ? dashboard : settingsDashboard ?? dashboard
+        renderer.view.layoutSubtreeIfNeeded()
         // Give Settings the screen height so it can compact its controls within the same column.
         let proposedHeight = renderer.rootView.page == .settings ? limits.height : CGFloat.greatestFiniteMagnitude
-        let size = renderer.sizeThatFits(in: CGSize(width: limits.width, height: proposedHeight))
+        let proposal = CGSize(width: limits.width, height: proposedHeight)
+        var size = renderer.sizeThatFits(in: proposal)
+        if renderer !== dashboard, renderer.view.frame.size != size {
+            // ViewThatFits mounts different native controls once Settings has real bounds.
+            renderer.view.setFrameSize(size)
+            renderer.view.layoutSubtreeIfNeeded()
+            size = renderer.sizeThatFits(in: proposal)
+        }
         if renderer !== dashboard, dashboard.rootView.hostedSettingsSize != size {
             dashboard.rootView.hostedSettingsSize = size
         }

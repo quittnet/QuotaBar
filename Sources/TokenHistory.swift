@@ -72,6 +72,94 @@ struct TokenTotals: Sendable, Equatable {
     var peakDay: TokenPeakDay? = nil
 }
 
+/// Both providers use the same local-day, overflow and uncertain-date accounting.
+struct TokenTotalsAccumulator {
+    private let now: Date
+    private let days: TokenDayBoundaries
+    private var daily: TokenDailyUsage
+    private var spend = TokenSpendTotals()
+    private var all: Int64 = 0
+    private var month: Int64 = 0
+    private var week: Int64 = 0
+    private var yesterday: Int64 = 0
+    private var today: Int64 = 0
+    var partial: Bool
+    var retained: Bool
+
+    init(now: Date, calendar: Calendar, partial: Bool, retained: Bool = false) {
+        self.now = now
+        days = TokenDayBoundaries(now: now, calendar: calendar)
+        daily = TokenDailyUsage(calendar: calendar)
+        self.partial = partial
+        self.retained = retained
+    }
+
+    mutating func add(_ count: Int64, date: Date?, latestDate: Date? = nil, usd: Double?) {
+        guard date.map({ $0 <= now }) ?? true else { return }
+        retained = true
+        spend.record(usd, tokens: count, date: date, latestDate: latestDate, now: now, days: days)
+        guard count > 0 else { return }
+        all = cappedSum(all, count, partial: &partial)
+        guard let date else {
+            partial = true
+            return
+        }
+        daily.add(count, on: date, latestDate: latestDate, partial: &partial)
+        // Count uncertain dates only in periods both possible dates agree on.
+        let latest = latestDate ?? date
+        if date >= days.month {
+            month = cappedSum(month, count, partial: &partial)
+        } else if latest >= days.month {
+            partial = true
+        }
+        if date >= days.week {
+            week = cappedSum(week, count, partial: &partial)
+        } else if latest >= days.week {
+            partial = true
+        }
+        if date >= days.today {
+            today = cappedSum(today, count, partial: &partial)
+        } else if date >= days.yesterday, latest < days.today {
+            yesterday = cappedSum(yesterday, count, partial: &partial)
+        } else if latest >= days.yesterday {
+            partial = true
+        }
+    }
+
+    func totals(stats: Int64? = nil) -> TokenTotals {
+        TokenTotals(
+            allTime: all, month: month, week: week, yesterday: yesterday, today: today,
+            partial: partial, hasRetainedUsage: retained, claudeStatsLifetime: stats, spend: spend, peakDay: daily.peak)
+    }
+}
+
+/// An unchanged history stays constant until midnight or the next future-dated sample.
+/// The caller still validates source files on every read and supplies their current identity.
+struct TokenTotalsMemo<Key: Equatable> {
+    let key: Key
+    let calendar: Calendar
+    let since: Date
+    let until: Date
+    let partial: Bool
+    let totals: TokenTotals
+
+    init(key: Key, calendar: Calendar, now: Date, nextSample: Date?, partial: Bool, totals: TokenTotals) {
+        self.key = key
+        self.calendar = calendar
+        since = now
+        until = min(calendar.dateInterval(of: .day, for: now)?.end ?? now, nextSample ?? .distantFuture)
+        self.partial = partial
+        self.totals = totals
+    }
+
+    func value(for key: Key, calendar: Calendar, now: Date, partial: Bool, stats: Int64? = nil) -> TokenTotals? {
+        guard self.key == key, self.calendar == calendar, now >= since, now < until,
+            self.partial == partial, totals.claudeStatsLifetime == stats
+        else { return nil }
+        return totals
+    }
+}
+
 enum TokenHistoryError: LocalizedError {
     case unavailable
 
@@ -121,6 +209,7 @@ final class TokenHistory {
     private var checkCacheIntegrity = false
     private var checkedLegacy = false
     private var legacyRevision: LogFingerprint?
+    private var totalsMemo: TokenTotalsMemo<[String: LogFingerprint]>?
 
     init() {
         let environment = ProcessInfo.processInfo.environment
@@ -558,6 +647,11 @@ final class TokenHistory {
 
     private func totals(now: Date, partial incomplete: Bool) -> TokenTotals {
         let calendar = calendar ?? .current
+        let revisions = files.mapValues(\.fingerprint)
+        if let cached = totalsMemo?.value(for: revisions, calendar: calendar, now: now, partial: incomplete) {
+            return cached
+        }
+        var nextSample: Date?
         var partial = incomplete
         var responses: [ResponseKey: Contribution] = [:]
         var checkpoints: [ResponseKey: UsageEvent] = [:]
@@ -578,6 +672,7 @@ final class TokenHistory {
             var hasLocalResponse = false
             for event in file.events {
                 let future = event.date.map { $0 > now } ?? false
+                if future, let date = event.date { nextSample = min(nextSample ?? date, date) }
                 if let response = event.response, let owner = event.owner {
                     guard !future else { continue }
                     let key = ResponseKey(thread: owner, response: response)
@@ -760,54 +855,18 @@ final class TokenHistory {
                 }
             }
         }
-        let days = TokenDayBoundaries(now: now, calendar: calendar)
-
-        var spend = TokenSpendTotals()
-        var daily = TokenDailyUsage(calendar: calendar)
-        var allTokens: Int64 = 0
-        var monthTokens: Int64 = 0
-        var weekTokens: Int64 = 0
-        var yesterdayTokens: Int64 = 0
-        var todayTokens: Int64 = 0
-        func accumulate(_ entry: Contribution) {
-            guard entry.date.map({ $0 <= now }) ?? true else { return }
-            hasRetainedUsage = true
-            spend.record(
-                entry.usd, tokens: entry.tokens, date: entry.date, latestDate: entry.latestDate, now: now, days: days)
-            guard entry.tokens > 0 else { return }
-            allTokens = cappedSum(allTokens, entry.tokens, partial: &partial)
-            guard let date = entry.date else {
-                partial = true
-                return
-            }
-            daily.add(entry.tokens, on: date, latestDate: entry.latestDate, partial: &partial)
-            // A reverse match can place a response on either side of a period start. Count it only where
-            // both possible dates agree, and mark the history partial where they differ.
-            let latest = entry.latestDate ?? date
-            if date >= days.month {
-                monthTokens = cappedSum(monthTokens, entry.tokens, partial: &partial)
-            } else if latest >= days.month {
-                partial = true
-            }
-            if date >= days.week {
-                weekTokens = cappedSum(weekTokens, entry.tokens, partial: &partial)
-            } else if latest >= days.week {
-                partial = true
-            }
-            if date >= days.today {
-                todayTokens = cappedSum(todayTokens, entry.tokens, partial: &partial)
-            } else if date >= days.yesterday, latest < days.today {
-                yesterdayTokens = cappedSum(yesterdayTokens, entry.tokens, partial: &partial)
-            } else if latest >= days.yesterday {
-                partial = true
-            }
+        var accumulator = TokenTotalsAccumulator(
+            now: now, calendar: calendar, partial: partial, retained: hasRetainedUsage)
+        for entry in responses.values {
+            accumulator.add(entry.tokens, date: entry.date, latestDate: entry.latestDate, usd: entry.usd)
         }
-        responses.values.forEach(accumulate)
-        snapshots.values.forEach(accumulate)
-        return TokenTotals(
-            allTime: allTokens, month: monthTokens, week: weekTokens, yesterday: yesterdayTokens, today: todayTokens,
-            partial: partial,
-            hasRetainedUsage: hasRetainedUsage, spend: spend, peakDay: daily.peak)
+        for entry in snapshots.values {
+            accumulator.add(entry.tokens, date: entry.date, latestDate: entry.latestDate, usd: entry.usd)
+        }
+        let totals = accumulator.totals()
+        totalsMemo = TokenTotalsMemo(
+            key: revisions, calendar: calendar, now: now, nextSample: nextSample, partial: incomplete, totals: totals)
+        return totals
     }
 }
 

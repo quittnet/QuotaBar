@@ -87,6 +87,17 @@ enum MenuBarLimits: String, CaseIterable {
     var title: String { self == .fiveHour ? "5-Hour Limit" : "All Reported Limits" }
 }
 
+enum DropdownAppearance: String, CaseIterable, Sendable {
+    case glass, classic
+
+    static let preferenceKey = "dropdownAppearance"
+    var title: String { self == .glass ? "Glass" : "Classic" }
+
+    static func saved(in defaults: UserDefaults) -> Self {
+        defaults.string(forKey: preferenceKey).flatMap(Self.init(rawValue:)) ?? .glass
+    }
+}
+
 enum DailyUsageMode: String, CaseIterable {
     case off, tokens, spend, both
 

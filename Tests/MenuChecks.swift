@@ -363,8 +363,13 @@ enum MenuChecks {
                     precondition(
                         view.display.provider == expected,
                         "Reopened expanded Details expected \(expected.name), displayed \(view.display.provider.name).")
-                    let picker = detailsProviderPicker(in: controller.dropdown)
-                    precondition(picker.label(forSegment: picker.selectedSegment) == expected.name)
+                    let expectedButton = detailsProviderButton(expected, in: controller.dropdown)
+                    let otherButton = detailsProviderButton(
+                        expected == .codex ? .claude : .codex, in: controller.dropdown)
+                    precondition(
+                        expectedButton.isAccessibilitySelected?() == true
+                            && otherButton.isAccessibilitySelected?() != true,
+                        "Reopened Details must expose the selected provider.")
                     guard !view.countingTokens, !view.display.refreshing,
                         let summary = view.summaries.first(where: { $0.display.provider == expected })
                     else { return }
@@ -704,6 +709,7 @@ enum MenuChecks {
                     return
                 case .checkingSettingsOpened(let originalPanel):
                     precondition(dropdown === originalPanel && host.rootView.page == .settings)
+                    checkDropdownAppearance(controller)
                     precondition(content.subviews.contains { $0 is NSHostingView<AnyView> && $0.isHidden })
                     checkSettingsPresentation(host, in: dropdown)
                     let settingsViews = descendants(of: content)
@@ -1086,22 +1092,33 @@ enum MenuChecks {
         host.rootView.refresh()
     }
 
-    @MainActor private static func detailsProviderPicker(in panel: NSPanel) -> NSSegmentedControl {
-        guard let content = panel.contentView,
-            let control = descendants(of: content).compactMap({ $0 as? NSSegmentedControl }).first(where: {
-                $0.accessibilityIdentifier() == "details-provider-picker" && !$0.isHiddenOrHasHiddenAncestor
-            })
-        else { preconditionFailure("The presented Details provider control is missing.") }
-        return control
+    @MainActor private static func detailsProviderButton(_ provider: UsageProvider, in panel: NSPanel) -> AnyObject {
+        // Querying the application role initializes SwiftUI’s accessibility tree before traversal.
+        var appRole: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(
+            AXUIElementCreateApplication(getpid()), kAXRoleAttribute as CFString, &appRole)
+        var buttons: [AnyObject] = []
+        func visit(_ node: AnyObject) {
+            if node.accessibilityIdentifier?() == "details-provider-\(provider.rawValue)" {
+                buttons.append(node)
+            }
+            for child in node.accessibilityChildren?() ?? [] { visit(child as AnyObject) }
+        }
+        visit(panel)
+        precondition(buttons.count == 1, "Expected one Details button for \(provider.name).")
+        let button = buttons[0]
+        precondition(button.accessibilityRole?() == .button && button.accessibilityLabel?() == provider.name)
+        return button
     }
 
     @MainActor private static func clickDetailsProvider(
         _ provider: UsageProvider, in panel: NSPanel, app: NSApplication
     ) {
-        let control = detailsProviderPicker(in: panel)
-        let bounds = control.bounds
-        let fraction: CGFloat = provider == .codex ? 0.25 : 0.75
-        let point = control.convert(NSPoint(x: bounds.minX + bounds.width * fraction, y: bounds.midY), to: nil)
+        let button = detailsProviderButton(provider, in: panel)
+        guard let frame = button.accessibilityFrame?(), !frame.isEmpty, panel.frame.contains(frame) else {
+            preconditionFailure("The Details button for \(provider.name) is outside the panel.")
+        }
+        let point = panel.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
         postClick(at: point, in: panel, app: app)
     }
 
@@ -1299,6 +1316,31 @@ enum MenuChecks {
         precondition(host.rootView.summaries[1].display.limitingWindow?.remaining == 52)
         precondition(host.rootView.detailsExpanded == detailsVisible)
         checkContentFits(host, in: controller.dropdown)
+    }
+
+    @MainActor private static func checkDropdownAppearance(_ controller: AppDelegate) {
+        let panel = controller.dropdown!
+        let host = controller.dashboard!
+        let content = panel.contentView!
+        let originalAppearance = host.rootView.dropdownAppearance
+        let originalFrame = panel.frame
+        let effects = descendants(of: content).compactMap { $0 as? NSVisualEffectView }
+        guard let backdrop = effects.first(where: { $0.superview === content }) else {
+            preconditionFailure("The dropdown must have its own backdrop.")
+        }
+        for appearance in [DropdownAppearance.classic, .glass, originalAppearance] {
+            host.rootView.selectDropdownAppearance!(appearance)
+            content.layoutSubtreeIfNeeded()
+            content.displayIfNeeded()
+            precondition(panel.isVisible && controller.dropdown === panel && controller.dashboard === host)
+            precondition(host.rootView.page == .settings && host.rootView.dropdownAppearance == appearance)
+            precondition(backdrop.isHidden == (appearance == .classic))
+            let expectedOpacity = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1.0 : 0.8
+            precondition(abs(backdrop.alphaValue - expectedOpacity) < 0.001)
+            precondition(panel.frame == originalFrame, "Appearance must not move or resize Settings.")
+            checkSettingsPresentation(host, in: panel)
+        }
+        print("Appearance switches in place between solid and translucent backdrops without rebuilding the panel.")
     }
 
     @MainActor private static func checkCopyExpandedUsage(_ controller: AppDelegate) {
@@ -1816,11 +1858,18 @@ enum MenuChecks {
         precondition(disclosure.accessibilityRole() == .disclosureTriangle && disclosure.isAccessibilityExpanded())
         precondition(dropdown.makeFirstResponder(disclosure) && dropdown.firstResponder === disclosure)
         func checkTabNavigation() {
-            guard NSApp.isFullKeyboardAccessEnabled else { return }
+            let expanded = host.rootView.detailsExpanded
+            guard expanded || NSApp.isFullKeyboardAccessEnabled else { return }
             sendKey("\t", code: 48, to: dropdown, in: .shared)
             precondition(dropdown.firstResponder !== disclosure)
             sendKey("\u{19}", code: 48, modifiers: .shift, to: dropdown, in: .shared)
-            precondition(dropdown.firstResponder === disclosure)
+            precondition(dropdown.firstResponder === disclosure, "Shift-Tab must return to the Details disclosure.")
+            if expanded {
+                sendKey("\u{19}", code: 48, modifiers: .shift, to: dropdown, in: .shared)
+                precondition(dropdown.firstResponder !== disclosure)
+                sendKey("\t", code: 48, to: dropdown, in: .shared)
+                precondition(dropdown.firstResponder === disclosure, "Tab must return to the Details disclosure.")
+            }
         }
         for keyboard in [true, false] {
             func activate() {

@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var compactMenuBarLimits: Bool
     private(set) var smallMenuBarText: Bool
     private(set) var showsPaceForecast: Bool
+    private(set) var dropdownAppearance: DropdownAppearance
     private var dailyUsageMode: DailyUsageMode
     private var updaterObservation: AnyCancellable?
     private var menuBarAppearanceObservation: NSKeyValueObservation?
@@ -159,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.smallMenuBarText = defaults.bool(forKey: Self.smallMenuBarTextKey)
         // On unless the person turned it off.
         self.showsPaceForecast = defaults.object(forKey: Self.paceForecastKey) as? Bool ?? true
+        self.dropdownAppearance = DropdownAppearance.saved(in: defaults)
         self.dailyUsageMode = DailyUsageMode.saved(in: defaults)
         self.resets = resetStore ?? UsageResets()
         self.redeem = redeem
@@ -314,6 +316,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             compactLimits: compactMenuBarLimits, setCompactLimits: { owner()?.setCompactMenuBarLimits($0) },
             smallText: smallMenuBarText, setSmallText: { owner()?.setSmallMenuBarText($0) },
             paceForecast: showsPaceForecast, setPaceForecast: { owner()?.setShowsPaceForecast($0) },
+            dropdownAppearance: dropdownAppearance,
+            selectDropdownAppearance: { owner()?.selectDropdownAppearance($0) },
             settingsTab: settingsTab, selectSettingsTab: { owner()?.selectSettingsTab($0) },
             page: page, selectPage: { owner()?.selectPage($0) },
             detailsExpanded: detailsExpanded, setDetailsExpanded: { owner()?.setDetailsExpanded($0) },
@@ -538,6 +542,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let png = dropdown.expandedUsagePNG() else { return false }
         pasteboard.clearContents()
         return pasteboard.setData(png, forType: .png)
+    }
+
+    private func selectDropdownAppearance(_ appearance: DropdownAppearance) {
+        guard dropdownAppearance != appearance else { return }
+        dropdownAppearance = appearance
+        defaults.set(appearance.rawValue, forKey: DropdownAppearance.preferenceKey)
+        updateViews()
     }
 
     private func setShowSpend(_ show: Bool) {

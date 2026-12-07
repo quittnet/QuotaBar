@@ -26,6 +26,12 @@ final class ClaudeHistoryIndex {
     private let isTemporary: Bool
     private var insertSample: OpaquePointer?
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    private var visibleKeys = Set<String>()
+    private struct SummaryKey: Equatable {
+        let files: Set<String>
+        let dataVersion: Int32
+    }
+    private var totalsMemo: TokenTotalsMemo<SummaryKey>?
 
     init(url: URL?) throws {
         let path = try url.map(PrivateFile.databasePath) ?? ""
@@ -88,11 +94,15 @@ final class ClaudeHistoryIndex {
 
     func transaction<T>(_ operation: () throws -> T) throws -> T {
         try execute("BEGIN IMMEDIATE")
+        // SQLite rolls back the temporary visibility table along with the main database.
+        let originalVisibleKeys = visibleKeys
         do {
             let result = try operation()
             try execute("COMMIT")
             return result
         } catch {
+            totalsMemo = nil
+            visibleKeys = originalVisibleKeys
             try? execute("ROLLBACK")
             throw error
         }
@@ -100,20 +110,27 @@ final class ClaudeHistoryIndex {
 
     func withFileSavepoint<T>(_ operation: () throws -> T) throws -> T {
         try execute("SAVEPOINT scan_file")
+        let originalVisibleKeys = visibleKeys
         do {
             let result = try operation()
             try execute("RELEASE scan_file")
             return result
         } catch {
+            totalsMemo = nil
+            visibleKeys = originalVisibleKeys
             try execute("ROLLBACK TO scan_file; RELEASE scan_file")
             throw error
         }
     }
 
-    func resetVisible() throws { try execute("DELETE FROM visible") }
+    func resetVisible() throws {
+        try execute("DELETE FROM visible")
+        visibleKeys.removeAll(keepingCapacity: true)
+    }
 
     func include(_ key: String) throws {
         try run("INSERT OR IGNORE INTO visible(key) VALUES (?)", key: key)
+        visibleKeys.insert(key)
     }
 
     func checkpoint(_ key: String) throws -> Data? {
@@ -129,11 +146,13 @@ final class ClaudeHistoryIndex {
     }
 
     func replace(_ key: String) throws {
+        totalsMemo = nil
         try run("DELETE FROM samples WHERE file = ?", key: key)
         try run("DELETE FROM files WHERE key = ?", key: key)
     }
 
     func append(key: String, id: String, date: Date?, count: Int64, finished: Bool, usd: Double?) throws {
+        totalsMemo = nil
         guard let insertSample else { throw Failure(code: SQLITE_MISUSE) }
         defer {
             sqlite3_reset(insertSample)
@@ -173,22 +192,12 @@ final class ClaudeHistoryIndex {
     }
 
     func totals(now: Date, calendar: Calendar, partial: Bool, stats: Int64?) throws -> TokenTotals {
-        let days = TokenDayBoundaries(now: now, calendar: calendar)
-        var daily = TokenDailyUsage(calendar: calendar)
-        var incomplete = partial
-        var retained = false
-        var spend = TokenSpendTotals()
-        var all: Int64 = 0
-        var month: Int64 = 0
-        var week: Int64 = 0
-        var yesterday: Int64 = 0
-        var today: Int64 = 0
-
-        func add(_ count: Int64, to total: inout Int64) {
-            let (sum, overflow) = total.addingReportingOverflow(count)
-            if overflow { incomplete = true }
-            total = overflow ? .max : sum
+        // data_version changes after another connection commits, including a rebuild by another process.
+        let key = SummaryKey(files: visibleKeys, dataVersion: try integer("PRAGMA data_version"))
+        if let cached = totalsMemo?.value(for: key, calendar: calendar, now: now, partial: partial, stats: stats) {
+            return cached
         }
+        var accumulator = TokenTotalsAccumulator(now: now, calendar: calendar, partial: partial)
 
         // The first pass keeps the earliest eligible date and selects the smallest final count
         // (or largest in-progress count). Only copies matching that choice may supply its price.
@@ -221,34 +230,28 @@ final class ClaudeHistoryIndex {
                 let step = sqlite3_step(query)
                 if step == SQLITE_DONE { break }
                 try check(step, expecting: SQLITE_ROW)
-                retained = true
                 let count = sqlite3_column_int64(query, 1)
                 let usd = sqlite3_column_type(query, 2) == SQLITE_NULL ? nil : sqlite3_column_double(query, 2)
                 let finished = sqlite3_column_int(query, 3) != 0
-                if !finished || count != sqlite3_column_int64(query, 4) { incomplete = true }
+                if !finished || count != sqlite3_column_int64(query, 4) { accumulator.partial = true }
                 let date =
                     sqlite3_column_type(query, 0) == SQLITE_NULL
                     ? nil : Date(timeIntervalSinceReferenceDate: sqlite3_column_double(query, 0))
-                spend.record(usd, tokens: count, date: date, now: now, days: days)
-                add(count, to: &all)
-                guard let date else {
-                    incomplete = true
-                    continue
-                }
-                daily.add(count, on: date, partial: &incomplete)
-                if date >= days.month { add(count, to: &month) }
-                if date >= days.week { add(count, to: &week) }
-                if date >= days.today {
-                    add(count, to: &today)
-                } else if date >= days.yesterday {
-                    add(count, to: &yesterday)
-                }
+                // Claude's undated samples are incomplete even when their reported count is zero.
+                if date == nil { accumulator.partial = true }
+                accumulator.add(count, date: date, usd: usd)
             }
         }
-        return TokenTotals(
-            allTime: all, month: month, week: week, yesterday: yesterday, today: today,
-            partial: incomplete, hasRetainedUsage: retained, claudeStatsLifetime: stats, spend: spend,
-            peakDay: daily.peak)
+        let totals = accumulator.totals(stats: stats)
+        let nextSample: Date? = try statement("SELECT MIN(date) FROM samples WHERE date > ? AND file IN visible") {
+            try check(sqlite3_bind_double($0, 1, now.timeIntervalSinceReferenceDate))
+            try check(sqlite3_step($0), expecting: SQLITE_ROW)
+            return sqlite3_column_type($0, 0) == SQLITE_NULL
+                ? nil : Date(timeIntervalSinceReferenceDate: sqlite3_column_double($0, 0))
+        }
+        totalsMemo = TokenTotalsMemo(
+            key: key, calendar: calendar, now: now, nextSample: nextSample, partial: partial, totals: totals)
+        return totals
     }
 
     private func check(_ code: Int32, expecting: Int32 = SQLITE_OK) throws {

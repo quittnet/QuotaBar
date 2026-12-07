@@ -1,6 +1,7 @@
 .swift-format
 README.md
 build.sh
+benchmark.sh
 check.sh
 package.sh
 fetch-sparkle.sh
@@ -41,6 +42,7 @@ Sources/TokenPricing.swift
 Sources/TokenTracking.swift
 Sources/UsageResets.swift
 Sources/Updater.swift
+Tests/AppearanceChecks.swift
 Tests/Fixtures/Build39ClaudeUninstall.txt
 Tests/ClaudeCaptureOrderChecks.py
 Tests/ClaudeConnectionChecks.swift
@@ -53,6 +55,8 @@ Tests/MenuChecks.swift
 Tests/DataStressChecks.swift
 Tests/LibraryConstraintChecks.py
 Tests/LiveTokenHistoryChecks.swift
+Tests/HistorySummaryChecks.swift
+Tests/HistoryBenchmarks.swift
 Tests/NetworkChecks.swift
 Tests/NetworkSignalChecks.swift
 Tests/OnboardingChecks.swift

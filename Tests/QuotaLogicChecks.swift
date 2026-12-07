@@ -13,6 +13,7 @@ struct QuotaLogicChecks {
         checkMenuBarLimitsSetting()
         checkMenuBarLayoutSetting()
         checkTokenSpendSetting()
+        checkDropdownAppearanceSetting()
         checkDailyUsageSetting()
         try await checkCLIChoiceOrdering()
         try await checkTransientRetryAfterPermanentFailure()
@@ -332,6 +333,33 @@ struct QuotaLogicChecks {
             precondition(app.makePanel().summaries.allSatisfy { !$0.countingTokens })
         }
         print("Interim history reads run only for providers with visible token or spend rows.")
+    }
+
+    static func checkDropdownAppearanceSetting() {
+        let suite = testPreferencesDomain()
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let file = URL(fileURLWithPath: suite).appendingPathExtension("resets")
+        func launch() -> AppDelegate {
+            AppDelegate(resetStore: UsageResets(file: file), defaults: defaults, monitorNetwork: false)
+        }
+        let app = launch()
+        precondition(app.makePanel().dropdownAppearance == .glass)
+        app.makePanel().setDetailsExpanded(true)
+        app.makePanel().setShowSpend(true)
+        let percentageMode = app.percentageMode
+        for appearance in [DropdownAppearance.classic, .glass, .classic] {
+            app.makePanel().selectDropdownAppearance!(appearance)
+            precondition(app.makePanel().dropdownAppearance == appearance)
+            precondition(defaults.string(forKey: DropdownAppearance.preferenceKey) == appearance.rawValue)
+            let reopened = launch().makePanel()
+            precondition(reopened.dropdownAppearance == appearance)
+            precondition(reopened.detailsExpanded && reopened.showSpend)
+            precondition(reopened.display.percentageMode == percentageMode)
+        }
+        defaults.set("unknown", forKey: DropdownAppearance.preferenceKey)
+        precondition(launch().makePanel().dropdownAppearance == .glass)
+        print("Dropdown appearance survives relaunch and preserves Details, metric and percentage preferences.")
     }
 
     static func checkTokenSpendSetting() {

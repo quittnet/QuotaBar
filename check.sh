@@ -3,8 +3,8 @@ set -eu
 cd "$(dirname "$0")"
 target_arch=$(uname -m)
 case "${1:-}" in
-    ""|--update-stress|--logic-stress|--stress|--stress-gui|--claude-live|--live|--lint|--timing|--network) ;;
-    *) echo "Usage: $0 [--update-stress | --logic-stress | --stress | --stress-gui | --claude-live | --lint | --timing | --network | --live [capture paths...]]" >&2; exit 64 ;;
+    ""|--update-stress|--logic-stress|--stress|--stress-gui|--claude-live|--live|--lint|--timing|--network|--appearance) ;;
+    *) echo "Usage: $0 [--update-stress | --logic-stress | --stress | --stress-gui | --claude-live | --lint | --timing | --network | --appearance [capture directory] | --live [capture paths...]]" >&2; exit 64 ;;
 esac
 checks_dir=$(mktemp -d "${TMPDIR:-/tmp}/quotabar-check.XXXXXX")
 sparkle=
@@ -40,13 +40,14 @@ fi
 if [ "${1:-}" = "--lint" ]; then
     sh -n sign-quotabar.sh
     sh -n build.sh
+    sh -n benchmark.sh
     sh -n check.sh
     sh -n package.sh
     sh -n fetch-sparkle.sh
     sh -n release-update.sh
     sh -n Tests/UpdaterChecks.sh
     if command -v shellcheck >/dev/null 2>&1; then
-        shellcheck --enable=all -s sh sign-quotabar.sh build.sh check.sh package.sh fetch-sparkle.sh release-update.sh Tests/UpdaterChecks.sh
+        shellcheck --enable=all -s sh sign-quotabar.sh build.sh benchmark.sh check.sh package.sh fetch-sparkle.sh release-update.sh Tests/UpdaterChecks.sh
     else
         echo 'Warning: shellcheck is unavailable. Skipped shell script linting with shellcheck.' >&2
     fi
@@ -69,6 +70,20 @@ offline_run() {
     mkdir -p "${checks_dir}/profile" "${checks_dir}/codex" "${checks_dir}/claude"
     HOME="${checks_dir}/profile" CFFIXED_USER_HOME="${checks_dir}/profile" CODEX_HOME="${checks_dir}/codex" \
         CLAUDE_CONFIG_DIR="${checks_dir}/claude" "$@"
+}
+if [ "${1:-}" = "--appearance" ]; then
+    shift
+    compile_app_check Tests/AppearanceChecks.swift "${checks_dir}/appearance"
+    offline_run "${checks_dir}/appearance" "$@"
+    exit 0
+fi
+history_check() {
+    history_entry=$1
+    shift
+    compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/CodexHistoryCache.swift \
+        Sources/TokenPricing.swift Sources/TokenHistory.swift Sources/ClaudeHistoryIndex.swift \
+        Sources/ClaudeTokenHistory.swift "$@" "Tests/${history_entry}.swift" -o "${checks_dir}/history-check"
+    offline_run "${checks_dir}/history-check"
 }
 logic_stress() {
     compile_app_check Tests/QuotaLogicChecks.swift "${checks_dir}/quota-logic"
@@ -143,8 +158,7 @@ compile Sources/NetworkChanges.swift Tests/NetworkSignalChecks.swift -o "${check
 offline_run "${checks_dir}/network-signals"
 compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/UsageResets.swift Tests/ResetFlowChecks.swift -o "${checks_dir}/resets"
 offline_run "${checks_dir}/resets"
-compile Sources/PrivateFile.swift Sources/CodexHistoryCache.swift Sources/TokenPricing.swift Sources/TokenHistory.swift Tests/TokenPricingChecks.swift Tests/TokenChecks.swift -o "${checks_dir}/tokens"
-offline_run "${checks_dir}/tokens"
+history_check TokenChecks Tests/TokenPricingChecks.swift
 compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/QuotaCore.swift Sources/ClaudeQuota.swift Tests/ClaudeQuotaChecks.swift -o "${checks_dir}/claude-quota"
 offline_run "${checks_dir}/claude-quota"
 compile_claude_usage
@@ -152,14 +166,9 @@ offline_run "${checks_dir}/claude-usage"
 compile Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/ClaudeUsageClient.swift \
     Tests/ProviderProcessChecks.swift -o "${checks_dir}/provider-process"
 offline_run "${checks_dir}/provider-process"
-compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/CodexHistoryCache.swift Sources/TokenPricing.swift Sources/TokenHistory.swift Sources/ClaudeHistoryIndex.swift Sources/ClaudeTokenHistory.swift Tests/ClaudeTokenChecks.swift -o "${checks_dir}/claude-tokens"
-offline_run "${checks_dir}/claude-tokens"
-compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/CodexHistoryCache.swift Sources/TokenPricing.swift Sources/TokenHistory.swift Sources/ClaudeHistoryIndex.swift Sources/ClaudeTokenHistory.swift \
-    Tests/LiveTokenHistoryChecks.swift -o "${checks_dir}/live-token-history"
-offline_run "${checks_dir}/live-token-history"
-compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/CodexHistoryCache.swift Sources/TokenPricing.swift Sources/TokenHistory.swift Sources/ClaudeHistoryIndex.swift Sources/ClaudeTokenHistory.swift \
-    Tests/ClaudeHistoryMemoryChecks.swift -o "${checks_dir}/claude-history-memory"
-offline_run "${checks_dir}/claude-history-memory"
+for history_suite in ClaudeTokenChecks LiveTokenHistoryChecks ClaudeHistoryMemoryChecks HistorySummaryChecks; do
+    history_check "${history_suite}"
+done
 if [ "${1:-}" = "--stress" ]; then
     logic_stress
     compile Sources/*.swift -o "${checks_dir}/QuotaBar"

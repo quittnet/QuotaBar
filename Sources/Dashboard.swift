@@ -96,6 +96,8 @@ struct Dashboard: View {
     var setSmallText: (@MainActor @Sendable (Bool) -> Void)? = nil
     var paceForecast = true
     var setPaceForecast: (@MainActor @Sendable (Bool) -> Void)? = nil
+    var dropdownAppearance = DropdownAppearance.glass
+    var selectDropdownAppearance: (@MainActor @Sendable (DropdownAppearance) -> Void)? = nil
     var settingsTab = SettingsTab.dropdown
     /// Without this, Settings shows every section on one page.
     var selectSettingsTab: (@MainActor @Sendable (SettingsTab) -> Void)? = nil
@@ -202,7 +204,11 @@ struct Dashboard: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(summaries, id: \.display.provider) { summary in
                 if summary.display.provider != summaries.first?.display.provider {
-                    Divider().padding(.vertical, 12)
+                    if dropdownAppearance == .glass {
+                        Spacer().frame(height: 8).accessibilityHidden(true)
+                    } else {
+                        Divider().padding(.vertical, 12)
+                    }
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     limitSection(summary.display, failure: summary.failure, missingCLI: summary.missingCLI)
@@ -219,6 +225,13 @@ struct Dashboard: View {
                                     + daily.replacingOccurrences(of: "≈", with: "estimated "))
                     }
                 }
+                .padding(.horizontal, dropdownAppearance == .glass ? 4 : 0)
+                .padding(.vertical, dropdownAppearance == .glass ? 10 : 0)
+                .background {
+                    if dropdownAppearance == .glass {
+                        ProviderGlass(provider: summary.display.provider).padding(.horizontal, -8)
+                    }
+                }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("quota-summary-" + summary.display.provider.rawValue)
             }
@@ -228,18 +241,28 @@ struct Dashboard: View {
                     .padding(.top, 10)
             }
 
-            Divider().padding(.top, 12)
+            Divider().opacity(dropdownAppearance == .glass ? 0 : 1)
+                .padding(.top, dropdownAppearance == .glass ? 8 : 12)
             if detailsExpanded {
-                // The provider switch shares the Details row, directly above the Tokens/Spend switch.
-                HStack(spacing: 8) {
-                    detailsDisclosure
-                    detailsProviderPicker
+                VStack(alignment: .leading, spacing: 0) {
+                    // The provider switch shares the Details row, directly above the Tokens/Spend switch.
+                    HStack(spacing: 8) {
+                        detailsDisclosure
+                        detailsProviderPicker
+                    }
+                    details.padding(.top, 4)
+                }
+                .background {
+                    if dropdownAppearance == .glass {
+                        ProviderGlass(provider: display.provider)
+                            .padding(.horizontal, -8).padding(.vertical, -6)
+                    }
                 }
                 .padding(.top, 12)
-                details.padding(.top, 4)
             }
         }
-        .padding([.top, .horizontal], 17)
+        .padding(.horizontal, 17)
+        .padding(.top, dropdownAppearance == .glass ? 9 : 17)
         .padding(.bottom, detailsExpanded ? 17 : 6)
         .frame(width: 316, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
@@ -248,13 +271,27 @@ struct Dashboard: View {
 
     @ViewBuilder
     private func limitSection(_ display: QuotaDisplay, failure: String?, missingCLI: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(spacing: 7) {
+            if dropdownAppearance == .glass {
+                let badge = RoundedRectangle(cornerRadius: 6, style: .continuous)
+                let tint = Color(nsColor: display.provider.accentColor)
+                Image(nsImage: ProviderLogo.image(for: display.provider))
+                    .renderingMode(.template)
+                    .resizable()
+                    .frame(width: 15, height: 15)
+                    .foregroundStyle(tint)
+                    .frame(width: 24, height: 24)
+                    .background(badge.fill(tint.opacity(0.12)))
+                    .overlay(badge.strokeBorder(tint.opacity(0.38), lineWidth: 0.75))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             Text(display.provider.name)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: dropdownAppearance == .glass ? 16 : 15, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer()
         }
-        .padding(.bottom, 12)
+        .padding(.bottom, dropdownAppearance == .glass ? 8 : 12)
 
         if missingCLI {
             VStack(alignment: .leading, spacing: 6) {
@@ -327,20 +364,24 @@ struct Dashboard: View {
 
     @ViewBuilder private var detailsProviderPicker: some View {
         if providerSelection == .both {
-            DetailsProviderPicker(provider: Binding(get: { display.provider }, set: selectProvider))
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: DetailsSwitch.width)
-                .disabled(resetPhase == .submitting)
-                .help(
-                    menuLayout.showsBoth
-                        ? "Choose which provider’s details to view" : "Choose the provider shown in the menu bar")
+            DetailsProviderPicker(
+                provider: Binding(get: { display.provider }, set: selectProvider), appearance: dropdownAppearance
+            )
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: DetailsSwitch.width)
+            .disabled(resetPhase == .submitting)
+            .help(
+                menuLayout.showsBoth
+                    ? "Choose which provider’s details to view" : "Choose the provider shown in the menu bar")
         }
     }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 9) {
             // Token history comes first so its Tokens/Spend switch sits right under the provider switch.
-            TokenHistoryHeader(provider: display.provider, showSpend: Binding(get: { showSpend }, set: setShowSpend))
+            TokenHistoryHeader(
+                provider: display.provider, showSpend: Binding(get: { showSpend }, set: setShowSpend),
+                appearance: dropdownAppearance)
             tokenSection
                 .help(
                     showSpend
@@ -554,6 +595,19 @@ struct Dashboard: View {
     private func dropdownSettings(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: compact ? 4 : 7) {
             if selectSettingsTab == nil { settingsHeading("Display", systemImage: "slider.horizontal.3") }
+            if let selectDropdownAppearance {
+                settingsMenuRow("Appearance") {
+                    Picker(
+                        "Appearance", selection: Binding(get: { dropdownAppearance }, set: selectDropdownAppearance)
+                    ) {
+                        ForEach(DropdownAppearance.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .accessibilityIdentifier("settings-appearance")
+                }
+                .help(
+                    "Glass uses blue Codex and coral Claude panels. Classic uses a solid background."
+                )
+            }
             settingsMenuRow("Providers") {
                 Picker("Providers", selection: Binding(get: { providerSelection }, set: selectProviderSelection)) {
                     ForEach(ProviderSelection.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -954,6 +1008,37 @@ struct Dashboard: View {
     }
 }
 
+struct ProviderGlass: View {
+    let provider: UsageProvider
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let tint = Color(nsColor: provider.accentColor)
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let dark = scheme == .dark
+        let increased = contrast == .increased
+
+        shape.fill(dark ? Color(white: 0.11).opacity(0.84) : .white.opacity(0.69))
+            .overlay {
+                shape.fill(
+                    LinearGradient(
+                        colors: [tint.opacity(dark ? 0.28 : 0.17), tint.opacity(dark ? 0.09 : 0.055)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(dark ? 0.38 : 0.95), tint.opacity(increased ? 0.86 : 0.46)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: increased ? 1.5 : 1 / displayScale)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 private struct CopyUsageButton: View {
     // Select the State property wrapper explicitly on command-line SDKs that also declare a State macro.
     private typealias CopyFeedbackState = State<Bool>
@@ -1023,77 +1108,113 @@ struct ResetCountdownSchedule: TimelineSchedule {
     }
 }
 
-private struct DetailsProviderPicker: NSViewRepresentable {
+struct DetailsProviderPicker: View {
     @Binding var provider: UsageProvider
-    @Environment(\.isEnabled) private var isEnabled
+    let appearance: DropdownAppearance
 
-    final class Coordinator: NSObject {
-        var selection: Binding<UsageProvider>
-
-        init(_ selection: Binding<UsageProvider>) {
-            self.selection = selection
-        }
-
-        @MainActor @objc func changed(_ control: NSSegmentedControl) {
-            guard UsageProvider.allCases.indices.contains(control.selectedSegment) else { return }
-            selection.wrappedValue = UsageProvider.allCases[control.selectedSegment]
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator($provider) }
-
-    func makeNSView(context: Context) -> NSSegmentedControl {
-        let control = NSSegmentedControl(
-            labels: UsageProvider.allCases.map(\.name), trackingMode: .selectOne,
-            target: context.coordinator, action: #selector(Coordinator.changed(_:)))
-        control.segmentStyle = .rounded
-        control.segmentDistribution = .fillEqually
-        control.setAccessibilityLabel("Details provider")
-        control.setAccessibilityIdentifier("details-provider-picker")
-        return control
-    }
-
-    func updateNSView(_ control: NSSegmentedControl, context: Context) {
-        context.coordinator.selection = $provider
-        control.isEnabled = isEnabled
-        control.selectedSegment = UsageProvider.allCases.firstIndex(of: provider) ?? -1
-        control.selectedSegmentBezelColor = provider.accentColor
+    var body: some View {
+        DetailsChoiceRow(
+            choices: UsageProvider.allCases, selection: $provider, provider: provider, appearance: appearance,
+            label: "Details provider", identifier: "details-provider-picker", title: \.name,
+            choiceIdentifier: { "details-provider-" + $0.rawValue })
     }
 }
 
-private struct HistoryMetricPicker: NSViewRepresentable {
+private struct DetailsChoiceRow<Choice: Hashable>: View {
+    let choices: [Choice]
+    @Binding var selection: Choice
     let provider: UsageProvider
-    @Binding var showSpend: Bool
+    let appearance: DropdownAppearance
+    let label: LocalizedStringKey
+    let identifier: String
+    let title: (Choice) -> String
+    let choiceIdentifier: (Choice) -> String
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.layoutDirection) private var layoutDirection
+    @FocusState private var focusedChoice: Choice?
 
-    final class Coordinator: NSObject {
-        var selection: Binding<Bool>
-
-        init(_ selection: Binding<Bool>) { self.selection = selection }
-
-        @MainActor @objc func changed(_ control: NSSegmentedControl) {
-            selection.wrappedValue = control.selectedSegment == 1
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(choices, id: \.self) { choice in
+                DetailsChoiceButton(
+                    title: title(choice), selected: selection == choice, provider: provider, appearance: appearance
+                ) {
+                    selection = choice
+                }
+                .focusable()
+                .focused($focusedChoice, equals: choice)
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .space], phases: .down, action: handleKey)
+                // A pointer click selects the choice without leaving keyboard focus on it.
+                .simultaneousGesture(TapGesture().onEnded { focusedChoice = nil })
+                .accessibilityIdentifier(choiceIdentifier(choice))
+            }
         }
+        .padding(2)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator($showSpend) }
-
-    func makeNSView(context: Context) -> NSSegmentedControl {
-        let control = NSSegmentedControl(
-            labels: ["Tokens", "Spend"], trackingMode: .selectOne,
-            target: context.coordinator, action: #selector(Coordinator.changed(_:)))
-        // Match DetailsProviderPicker: native size, font and selected-title color.
-        control.segmentStyle = .rounded
-        control.segmentDistribution = .fillEqually
-        control.setAccessibilityLabel("History metric")
-        return control
+    private func handleKey(_ key: KeyPress) -> KeyPress.Result {
+        guard isEnabled, key.modifiers.intersection([.command, .control, .option, .shift]).isEmpty,
+            let focusedChoice, let index = choices.firstIndex(of: focusedChoice)
+        else { return .ignored }
+        if key.key == .space {
+            selection = focusedChoice
+            return .handled
+        }
+        let movesForward = (key.key == .rightArrow) == (layoutDirection == .leftToRight)
+        let next = index + (movesForward ? 1 : -1)
+        if choices.indices.contains(next) {
+            self.focusedChoice = choices[next]
+        }
+        return .handled
     }
+}
 
-    func updateNSView(_ control: NSSegmentedControl, context: Context) {
-        context.coordinator.selection = $showSpend
-        control.isEnabled = isEnabled
-        control.selectedSegment = showSpend ? 1 : 0
-        control.selectedSegmentBezelColor = provider.accentColor
+private struct DetailsChoiceButton: View {
+    let title: String
+    let selected: Bool
+    let provider: UsageProvider
+    let appearance: DropdownAppearance
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button(action: action) {
+            // Keep titles as plain text, without native segmented-control title decoration.
+            Text(verbatim: title)
+                .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                .underline(false)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, minHeight: 22)
+                .background {
+                    if selected {
+                        let shape = RoundedRectangle(cornerRadius: 5)
+                        if appearance == .glass {
+                            let tint = Color(nsColor: provider.accentColor)
+                            shape.fill(Color(nsColor: .controlBackgroundColor).opacity(0.30))
+                                .overlay {
+                                    shape.fill(
+                                        LinearGradient(
+                                            colors: [tint.opacity(scheme == .dark ? 0.42 : 0.24), tint.opacity(0.13)],
+                                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                                }
+                                .overlay {
+                                    shape.strokeBorder(.white.opacity(scheme == .dark ? 0.16 : 0.70), lineWidth: 0.5)
+                                }
+                        } else {
+                            shape.fill(Color(nsColor: .controlBackgroundColor))
+                        }
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.5)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }
 
@@ -1105,16 +1226,21 @@ enum DetailsSwitch {
 struct TokenHistoryHeader: View {
     let provider: UsageProvider
     @Binding var showSpend: Bool
+    let appearance: DropdownAppearance
 
     var body: some View {
         HStack {
             Text(showSpend ? "Est. spend (USD)" : "Tokens on this Mac")
                 .font(.headline).accessibilityAddTraits(.isHeader)
             Spacer()
-            HistoryMetricPicker(provider: provider, showSpend: $showSpend)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: DetailsSwitch.width)
-                .help("Choose token counts or estimated spend at standard API rates.")
+            DetailsChoiceRow(
+                choices: [false, true], selection: $showSpend, provider: provider, appearance: appearance,
+                label: "History metric", identifier: "history-metric-picker", title: { $0 ? "Spend" : "Tokens" },
+                choiceIdentifier: { $0 ? "history-metric-spend" : "history-metric-tokens" }
+            )
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: DetailsSwitch.width)
+            .help("Choose token counts or estimated spend at standard API rates.")
         }
     }
 }
