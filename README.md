@@ -7,7 +7,7 @@
 
 **Install on Apple Silicon Macs running macOS 14 or later.** Download **QuotaBar-macOS.zip**, unzip it, move **QuotaBar.app** to Applications, and try opening it once. That first attempt makes the approval option appear if Gatekeeper blocks the app. [Download the latest public Mac build](https://github.com/quittnet/QuotaBar/releases/latest)
 
-**QuotaBar 1.9.7 (48)** adds Tinted Glass. The Codex and Claude cards are blue and coral, and the two selectors in Details match the selected provider. Choose **Settings → Dropdown → Appearance → Classic** for a solid panel. Refreshes reuse token totals while local history is unchanged. To update, open **Settings → More → Check for Updates…**. To check the installed version, select QuotaBar.app in Finder and press ⌘I.
+**QuotaBar 1.9.8 (49)** makes Settings easier to read with slightly darker glass and less background show-through across all three tabs. The tint follows your Mac’s light or dark appearance. Choose **Settings → Dropdown → Appearance → Classic** for a solid panel. To update, open **Settings → More → Check for Updates…**. To check the installed version, select QuotaBar.app in Finder and press ⌘I.
 
 The downloadable app uses an ad hoc signature and hasn’t been notarized by Apple. If the alert says the app **will damage your computer**, stop and follow Apple’s guidance. [Apple’s guide to opening Mac apps safely](https://support.apple.com/en-us/102445)
 

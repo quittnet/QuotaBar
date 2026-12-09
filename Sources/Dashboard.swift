@@ -536,6 +536,14 @@ struct Dashboard: View {
         }
         .frame(width: 288)
         .fixedSize()
+        .background {
+            if dropdownAppearance == .glass {
+                Color(nsColor: .windowBackgroundColor).opacity(0.35)
+                    .overlay(Color.black.opacity(0.08))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     @ViewBuilder
