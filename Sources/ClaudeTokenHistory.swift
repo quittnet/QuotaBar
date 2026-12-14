@@ -238,17 +238,43 @@ final class ClaudeTokenHistory {
         }
 
         if transcript.offset == 0 { try index.replace(key) }
+        var unfinished: OversizedJSONRow?
+        if readStart > transcript.offset {
+            // The previous scan validated the discarded middle. Restore only the two small
+            // windows needed to validate the entire object once it commits.
+            var row = OversizedJSONRow(plainMiddle: transcript.plainOversizedMiddle == true)
+            if row.plainMiddle {
+                let edge = OversizedJSONRow.edgeSize
+                try stream.seek(toOffset: transcript.offset)
+                row.head = try stream.read(upToCount: edge) ?? Data()
+                try stream.seek(toOffset: readStart - UInt64(edge))
+                row.tail = try stream.read(upToCount: edge) ?? Data()
+                didReadBytes?(row.head.count + row.tail.count)
+                row.plainMiddle = row.head.count == edge && row.tail.count == edge
+            }
+            unfinished = row
+        }
         var samples = TranscriptSamples(length: UInt64(revision.size))
         try samples?.readPrefix(in: stream, until: readStart, didReadBytes: didReadBytes)
         let snapshot = try readTokenLogSnapshot(
             stream, at: url, opened: info, from: readStart, prefix: prefix, didReadBytes: didReadBytes,
-            continuingOversizedLine: readStart > transcript.offset,
+            continuingOversizedLine: unfinished,
+            saveUnfinishedRow: { transcript.plainOversizedMiddle = $0 },
             observe: { bytes, offset in samples?.observe(bytes, at: offset) }, verifyCachedPrefix: verifyCachedPrefix,
             accept: { line in
                 switch line {
                 case .complete(let data):
                     try accept(data, key: key, index: index, transcript: &transcript)
-                case .oversized: transcript.partial = true
+                case .oversized(_, let compact):
+                    struct Header: Decodable { let type: String }
+                    guard let compact,
+                        let object = try? JSONSerialization.jsonObject(with: compact) as? [String: Any],
+                        object["type"] as? String == "user",
+                        (try? decoder.decode(Header.self, from: compact))?.type == "user"
+                    else {
+                        transcript.partial = true
+                        return
+                    }
                 }
             })
         if snapshot.offset > readStart { transcript.offset = snapshot.offset }
@@ -282,7 +308,7 @@ final class ClaudeTokenHistory {
 }
 
 private struct Transcript: Codable {
-    static let currentUsageRevision = 3
+    static let currentUsageRevision = 4
     var usageRevision: Int? = Self.currentUsageRevision
     var revision: ClaudeTranscriptRevision
     var pricingRevision: Int? = TokenPricing.revision
@@ -290,6 +316,7 @@ private struct Transcript: Codable {
     var anchor = Data()
     var samples: Data?
     var partial = false
+    var plainOversizedMiddle: Bool?
     /// When every indexed byte was last read or hashed. Older checkpoints decode as unverified.
     var verifiedAt: Date?
     /// Rows were reused after a sampled check, so an edit between the windows may be hidden.

@@ -900,6 +900,59 @@ struct TokenChecks {
         amount(remaining.spend.today, nil, partial: true)
         try fm.removeItem(at: copy)
 
+        // A copied compaction can lack its original turn ID and be recorded under a later turn.
+        // The two copies establish one response, with a possible overlap in either turn.
+        let carried = otherThread.replacingOccurrences(of: #""turn_id":"t","#, with: "")
+        let shared = [metadata("owner"), context("t", "gpt-5-codex"), sample(1100), carried]
+        let later = [context("later", "gpt-5-codex"), carried]
+        try write(shared, to: log)
+        let sharedTurn = try restarted.read(now: now)
+        precondition(sharedTurn.allTime == 1100 && sharedTurn.today == 1100 && sharedTurn.partial)
+        amount(sharedTurn.spend.today, nil, partial: true)
+        try append(later.joined(separator: "\n") + "\n", to: log)
+        let replayed = try restarted.read(now: now)
+        precondition(replayed == sharedTurn, "A later replay must not discard the original turn's possible overlap")
+        for activeHasSharedTurn in [true, false] {
+            try write(activeHasSharedTurn ? shared : later, to: log)
+            try write(activeHasSharedTurn ? later : shared, to: copy)
+            let copiedCheckpoint = try restarted.read(now: now)
+            precondition(copiedCheckpoint == sharedTurn)
+            bytes = 0
+            let warmCheckpoint = try reader().read(now: now)
+            precondition(warmCheckpoint == sharedTurn && bytes == 0)
+        }
+        try fm.removeItem(at: copy)
+
+        // Explicit turn evidence survives a contextual replay under a different thread's priced counter.
+        let separateTurn = otherThread.replacingOccurrences(of: #""turn_id":"t""#, with: #""turn_id":"known""#)
+        for copies in [[separateTurn, carried], [carried, separateTurn]] {
+            try write([metadata("owner"), context("t", "gpt-5-codex"), sample(1100)] + copies, to: log)
+            let distinct = try restarted.read(now: now)
+            precondition(distinct.allTime == 2200 && distinct.today == 1100 && distinct.partial)
+            amount(distinct.spend.today, usd, partial: true)
+            bytes = 0
+            let warm = try reader().read(now: now)
+            precondition(warm == distinct && bytes == 0)
+        }
+
+        // Build 49 stored both turns as plain strings. Recover the explicit turn once from disk.
+        let beforeMigration = try restarted.read(now: now)
+        var legacyDB: OpaquePointer?
+        precondition(sqlite3_open(cache.appendingPathExtension("sqlite").path, &legacyDB) == SQLITE_OK)
+        let legacyTurns = """
+            UPDATE entries SET payload = CAST(json_remove(
+                json_set(CAST(payload AS TEXT), '$.file.parserRevision', 3),
+                '$.file.events[1].explicitCheckpointTurn', '$.file.events[2].explicitCheckpointTurn') AS BLOB)
+            """
+        precondition(sqlite3_exec(legacyDB, legacyTurns, nil, nil, nil) == SQLITE_OK)
+        precondition(sqlite3_close(legacyDB) == SQLITE_OK)
+        bytes = 0
+        let migratedTurns = try reader().read(now: now)
+        precondition(bytes > 0 && migratedTurns == beforeMigration)
+        bytes = 0
+        let warmTurns = try reader().read(now: now)
+        precondition(bytes == 0 && warmTurns == beforeMigration)
+
         // A clipped counter can cover only the tokens it actually contributed. Both IDs
         // independently establish a lifetime lower bound even when their request dates differ.
         let smaller = response(yesterday, thread: "owner", response: "small", tokens: 550)

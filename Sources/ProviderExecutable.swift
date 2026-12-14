@@ -67,6 +67,17 @@ enum ProviderExecutable {
         defaults.object(forKey: key(name)) != nil
     }
 
+    /// A display-only snapshot. A malformed manual selection must never imply automatic fallback.
+    enum Configuration: Equatable, Sendable {
+        case automatic
+        case selected(path: String?)
+    }
+
+    static func configuration(_ name: String, defaults: UserDefaults) -> Configuration {
+        guard hasSelection(name, defaults: defaults) else { return .automatic }
+        return .selected(path: selection(name, defaults)?.path)
+    }
+
     static func useAutomatic(_ name: String, defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: key(name))
     }

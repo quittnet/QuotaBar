@@ -2,18 +2,20 @@ import Foundation
 
 actor LocalTokenReader {
     private lazy var codex = TokenHistory()
-    private var claude: (profile: URL, history: ClaudeTokenHistory)?
+    private var claude: (profile: ClaudeProfile.ReadIdentity, history: ClaudeTokenHistory)?
 
-    func totals(for provider: UsageProvider, now: Date, claudeProfile: URL) throws -> TokenTotals {
-        switch provider {
-        case .codex: return try codex.read(now: now)
-        case .claude:
-            return try ClaudeProfile.read(at: claudeProfile) { directory in
-                if let claude, claude.profile == directory { return try claude.history.read(now: now) }
-                let history = ClaudeTokenHistory(profile: directory)
-                claude = (directory, history)
-                return try history.read(now: now)
-            }
+    func codexTotals(now: Date) throws -> TokenTotals {
+        try codex.read(now: now)
+    }
+
+    func claudeTotals(now: Date, profile: URL) -> (Result<TokenTotals, Error>, ClaudeProfile.Observation) {
+        let (result, observation) = ClaudeProfile.observe(at: profile) { identity in
+            if let claude, claude.profile == identity { return try claude.history.read(now: now) }
+            let history = ClaudeTokenHistory(profile: identity.directory)
+            claude = (identity, history)
+            return try history.read(now: now)
         }
+        if observation.identity == nil { claude = nil }
+        return (result, observation)
     }
 }

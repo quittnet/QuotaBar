@@ -28,7 +28,11 @@ enum ClaudeUsageClient {
         executable: URL? = nil, timeout: TimeInterval = 15, defaults: UserDefaults = .standard
     ) throws -> QuotaReading {
         let paths = ProviderCLIPaths()
-        guard let executable = executable ?? executableURL(paths: paths, defaults: defaults) else {
+        guard
+            let executable = executable
+                ?? paths.executable(
+                    named: "claude", preferred: preferredCLIs(in: paths.home), defaults: defaults)
+        else {
             throw Failure.notInstalled
         }
         var environment = try paths.childEnvironment(for: executable, named: "claude", defaults: defaults)
@@ -147,13 +151,12 @@ enum ClaudeUsageClient {
         }
     }
 
-    private static func executableURL(paths: ProviderCLIPaths, defaults: UserDefaults) -> URL? {
-        let candidates = [
+    static func preferredCLIs(in home: URL) -> [URL] {
+        [
             URL(fileURLWithPath: "/opt/homebrew/bin/claude"), URL(fileURLWithPath: "/usr/local/bin/claude"),
-            paths.home.appendingPathComponent(".local/bin/claude"),
+            home.appendingPathComponent(".local/bin/claude"),
             URL(fileURLWithPath: "/Applications/Claude.app/Contents/Resources/claude"),
         ]
-        return paths.executable(named: "claude", preferred: candidates, defaults: defaults)
     }
 
     private struct Transport {

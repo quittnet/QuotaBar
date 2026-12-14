@@ -8,15 +8,40 @@ enum ClaudeProfile {
 
     enum ReadError: Error { case directoryChanged }
 
-    /// Profile managers can retarget a symlink while a background read is running.
-    static func read<T>(at directory: URL, _ body: (URL) throws -> T) throws -> T {
-        let before = try ReadIdentity(directory)
-        let result = Result { try body(URL(fileURLWithPath: before.path, isDirectory: true)) }
-        guard try ReadIdentity(directory) == before else { throw ReadError.directoryChanged }
-        return try result.get()
+    struct Observation: Sendable {
+        let identity: ReadIdentity?
+        let time: ContinuousClock.Instant
     }
 
-    private struct FileID: Equatable {
+    /// Profile managers can retarget a symlink while a background read is running.
+    static func read<T>(at directory: URL, _ body: (URL) throws -> T) throws -> T {
+        try observe(at: directory) { try body($0.directory) }.0.get()
+    }
+
+    static func observe<T>(at directory: URL, _ body: (ReadIdentity) throws -> T) -> (Result<T, Error>, Observation) {
+        let started = ContinuousClock.now
+        let before: ReadIdentity
+        do {
+            before = try ReadIdentity(directory)
+        } catch {
+            return (.failure(error), Observation(identity: nil, time: started))
+        }
+        let result = Result { try body(before) }
+        let verifying = ContinuousClock.now
+        let after: ReadIdentity
+        do {
+            after = try ReadIdentity(directory)
+        } catch {
+            return (.failure(error), Observation(identity: nil, time: verifying))
+        }
+        // A mismatch invalidates the older read. A concurrent verified read may already know the new profile.
+        guard after == before else {
+            return (.failure(ReadError.directoryChanged), Observation(identity: nil, time: started))
+        }
+        return (result, Observation(identity: before, time: started))
+    }
+
+    private struct FileID: Equatable, Sendable {
         let device: dev_t
         let inode: ino_t
         let createdSeconds: Int
@@ -30,7 +55,7 @@ enum ClaudeProfile {
         }
     }
 
-    private struct LinkRevision: Equatable {
+    private struct LinkRevision: Equatable, Sendable {
         let id: FileID
         let changedSeconds: Int
         let changedNanoseconds: Int
@@ -42,10 +67,12 @@ enum ClaudeProfile {
         }
     }
 
-    private struct ReadIdentity: Equatable {
-        let path: String
-        let directoryID: FileID?
+    struct ReadIdentity: Equatable, Sendable {
+        private let path: String
+        private let directoryID: FileID?
         private var links: [LinkRevision] = []
+
+        var directory: URL { URL(fileURLWithPath: path, isDirectory: true) }
 
         init(_ directory: URL) throws {
             let literal = directory.path

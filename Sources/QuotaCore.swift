@@ -180,15 +180,19 @@ enum QuotaSource: Sendable {
         _ run: (inout CodexTransport) throws -> Result
     ) throws -> Result {
         let paths = ProviderCLIPaths()
-        guard let executable = executable ?? executableURL(paths: paths) else { throw QuotaError.codexNotFound }
+        guard let executable = executable ?? paths.executable(named: "codex", preferred: preferredCLIs(in: paths.home))
+        else { throw QuotaError.codexNotFound }
 
         let environment = try paths.childEnvironment(for: executable, named: "codex")
         let input = Pipe()
         let output = Pipe()
         let process: ProviderProcess
         do {
+            // This short-lived server only reads account data or submits a confirmed reset.
+            // Suppress plugin marketplace sync for this invocation, leaving the user's Codex settings alone.
             process = try ProviderProcess(
-                executable: executable, arguments: ["app-server", "--listen", "stdio://"],
+                executable: executable,
+                arguments: ["app-server", "--listen", "stdio://", "-c", "features.plugins=false"],
                 environment: environment,
                 directory: FileManager.default.homeDirectoryForCurrentUser,
                 input: input, output: output)
@@ -225,17 +229,16 @@ enum QuotaSource: Sendable {
         return try run(&transport)
     }
 
-    private static func executableURL(paths: ProviderCLIPaths) -> URL? {
-        let candidates = [
+    static func preferredCLIs(in home: URL) -> [URL] {
+        [
             URL(fileURLWithPath: "/opt/homebrew/bin/codex"),
             URL(fileURLWithPath: "/usr/local/bin/codex"),
             URL(
                 fileURLWithPath:
                     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
-            paths.home.appendingPathComponent(".local/bin/codex"),
+            home.appendingPathComponent(".local/bin/codex"),
             URL(fileURLWithPath: "/Applications/Codex.app/Contents/Resources/codex"),
         ]
-        return paths.executable(named: "codex", preferred: candidates)
     }
 }
 
@@ -274,6 +277,10 @@ struct ProviderCLIPaths {
         if ProviderExecutable.hasSelection(name, defaults: defaults) {
             return ProviderExecutable.selected(name, defaults: defaults)
         }
+        return automaticExecutable(named: name, preferred: preferred)
+    }
+
+    func automaticExecutable(named name: String, preferred: [URL]) -> URL? {
         func firstVerifiedTarget(in candidates: some Sequence<URL>) -> URL? {
             for alias in candidates {
                 let target = alias.resolvingSymlinksInPath()

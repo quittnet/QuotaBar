@@ -288,11 +288,12 @@ struct ClaudeTokenChecks {
         precondition(conflicted.today == supplemented.today && conflicted.spend.today.partial)
         precondition(abs(conflicted.spend.today.usd - separateUSD) < 1e-12)
 
-        // Reprice old rate tables and checkpoints parsed before per-step price reconciliation.
+        // Rebuild old rate tables and checkpoints, including saved partial flags from older readers.
         for legacy in [
             "json_set(CAST(checkpoint AS TEXT), '$.pricingRevision', -1)",
             "json_remove(CAST(checkpoint AS TEXT), '$.usageRevision')",
             "json_set(CAST(checkpoint AS TEXT), '$.usageRevision', 2)",
+            "json_set(CAST(checkpoint AS TEXT), '$.usageRevision', 3, '$.partial', json('true'))",
         ] {
             var db: OpaquePointer?
             precondition(sqlite3_open(cache.path, &db) == SQLITE_OK)
