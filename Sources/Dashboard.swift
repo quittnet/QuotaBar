@@ -606,7 +606,7 @@ struct Dashboard: View {
         .fixedSize()
         .background {
             if dropdownAppearance == .glass {
-                Color(nsColor: .windowBackgroundColor).opacity(0.35)
+                Color(nsColor: .windowBackgroundColor).opacity(0.47)
                     .overlay(Color.black.opacity(0.08))
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
