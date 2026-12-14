@@ -4,6 +4,10 @@ import Foundation
 enum CoreChecks {
     static func main() throws {
         if CommandLine.arguments.dropFirst().first == "app-server" {
+            precondition(
+                CommandLine.arguments.dropFirst().elementsEqual([
+                    "app-server", "--listen", "stdio://", "-c", "features.plugins=false",
+                ]), "Quota reads and resets must not start a plugin marketplace sync.")
             try mockAppServer()
             return
         }

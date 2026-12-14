@@ -40,11 +40,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var retryLaunchReadOnFailure: Set<UsageProvider> = []
     private var clockObservers: [NSObjectProtocol] = []
     private enum RefreshTrigger { case standard, scheduled, legacyCache }
+    private enum ClaudeProfileUpdate { case current, changed, superseded }
 
     private final class ProviderState {
         var reading: QuotaReading?
         var failure: String?
         var missingCLI = false
+        var accountIssue: QuotaError?
+        var completedToolChecks: UInt64 = 0
         var pendingCLIChoice: UUID?
         var refreshTrigger: RefreshTrigger?
         var refreshing: Bool { refreshTrigger != nil }
@@ -56,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var consecutiveFailures = 0
         var lastAttempt = Date.distantPast
         let tokenReader = LocalTokenReader()
+        var profileObservation: ClaudeProfile.Observation?
         var configurationGeneration = 0
         var tokens: TokenTotals?
         var tokenFailure: String?
@@ -94,12 +98,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let readClaude: @Sendable () throws -> QuotaReading?
     private let readLegacyClaude: @Sendable () throws -> QuotaReading?
     private let readClaudeConnectionStatus: @Sendable () -> (status: ClaudeConnection.Status, managed: Bool)
+    private let performClaudeConnectionChange: @Sendable (Bool) throws -> Void
     private let resets: UsageResets
     private let redeem: @Sendable (ResetAttempt) -> QuotaResetClaimResult
 
     private var claudeConnectionStatus = ClaudeConnection.Status.notConfigured
     private var claudeConnectionCheck: Task<Void, Never>?
     private var claudeConnectionCheckPending = false
+    private var claudeConnectionGeneration: UInt64 = 0
     private var claudeUsesLegacyReport = false
     private var canDisconnectClaude = false
     private var connectingClaude = false
@@ -119,6 +125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         readClaudeConnectionStatus: @escaping @Sendable () -> (ClaudeConnection.Status, Bool) = {
             (ClaudeConnection.status(), ClaudeConnection.canDisconnect())
         },
+        performClaudeConnectionChange: @escaping @Sendable (Bool) throws -> Void = { disconnect in
+            if disconnect { try ClaudeConnection.disconnect() } else { try ClaudeConnection.connect() }
+        },
         redeem: @escaping @Sendable (ResetAttempt) -> QuotaResetClaimResult = { attempt in
             QuotaSource.claimReset(
                 idempotencyKey: attempt.key, creditID: attempt.creditID,
@@ -133,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.readClaude = readClaude
         self.readLegacyClaude = readLegacyClaude
         self.readClaudeConnectionStatus = readClaudeConnectionStatus
+        self.performClaudeConnectionChange = performClaudeConnectionChange
         let selection = ProviderSelection.saved(in: defaults)
         self.providerSelection = selection
         let detected = selection.singleProvider.map { [$0] } ?? UsageProvider.detected(defaults: defaults)
@@ -189,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.target = self
             button.action = #selector(togglePanel(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+            button.font = MenuBarBadges.font(small: false)
         }
         var initial = makePanel()
         initial.isPresented = false
@@ -226,6 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        ProviderProcess.shutDown()
         menuBarAppearanceObservation = nil
         modeFeedbackTimer?.invalidate()
         loadingTimer?.invalidate()
@@ -289,18 +300,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return self
         }
+        var toolSelections: [UsageProvider: ProviderExecutable.Configuration] = [:]
+        if page == .settings && settingsTab == .more {
+            for source in UsageProvider.allCases {
+                toolSelections[source] = ProviderExecutable.configuration(source.rawValue, defaults: defaults)
+            }
+        }
         return Dashboard(
             display: display,
+            offline: networkAvailable == false,
             summaries: enabledProviders.map { source in
                 let state = state(for: source)
                 return Dashboard.Summary(
                     display: display(for: source), failure: state.missingCLI ? state.failure : offline ?? state.failure,
                     missingCLI: state.missingCLI,
-                    tokens: currentTokens(state), countingTokens: state.countingTokens)
+                    tokens: currentTokens(state), countingTokens: state.countingTokens,
+                    accountIssue: state.accountIssue, completedToolChecks: state.completedToolChecks)
             }, nextAutoRefresh: nextRefreshDate,
             selectProvider: { owner()?.selectProvider($0) },
             providerSelection: providerSelection,
             selectProviderSelection: { owner()?.selectProviderSelection($0) },
+            toolSelections: toolSelections,
             chooseCLI: { owner()?.chooseCLI($0) },
             automaticCLI: { source in
                 guard let self = owner() else { return }
@@ -318,7 +338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             paceForecast: showsPaceForecast, setPaceForecast: { owner()?.setShowsPaceForecast($0) },
             dropdownAppearance: dropdownAppearance,
             selectDropdownAppearance: { owner()?.selectDropdownAppearance($0) },
-            settingsTab: settingsTab, selectSettingsTab: { owner()?.selectSettingsTab($0) },
+            settingsTab: settingsTab, settingsVisit: visit, selectSettingsTab: { owner()?.selectSettingsTab($0) },
             page: page, selectPage: { owner()?.selectPage($0) },
             detailsExpanded: detailsExpanded, setDetailsExpanded: { owner()?.setDetailsExpanded($0) },
             showSpend: showTokenSpend, setShowSpend: { owner()?.setShowSpend($0) },
@@ -436,6 +456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func providerCLIChanged(_ source: UsageProvider) {
+        invalidate(source)
         clearQuotaResults(source)
         refresh(source: source)
         updateViews()
@@ -479,15 +500,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard enabledProviders.contains(.claude), !connectingClaude else { return }
         cancelClaudeConnectionCheck()
         connectingClaude = true
-        let generation = claude.configurationGeneration
+        let generation = claudeConnectionGeneration
+        let performChange = performClaudeConnectionChange
         claudeSetupError = nil
         updateViews()
         Task {
             let result = await Task.detached(priority: .userInitiated) {
-                Result { if disconnect { try ClaudeConnection.disconnect() } else { try ClaudeConnection.connect() } }
+                Result { try performChange(disconnect) }
             }.value
             connectingClaude = false
-            guard enabledProviders.contains(.claude) else {
+            guard enabledProviders.contains(.claude), generation == claudeConnectionGeneration else {
+                refreshClaudeConnectionStatus()
                 updateViews()
                 return
             }
@@ -500,7 +523,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 invalidate(.claude)
                 refreshClaudeAfterConfigurationChange()
             case .failure(let error):
-                if generation == claude.configurationGeneration { claudeSetupError = error.localizedDescription }
+                claudeSetupError = error.localizedDescription
                 refreshClaudeConnectionStatus()
             }
             updateViews()
@@ -735,20 +758,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func renderMenuBar(_ button: NSStatusBarButton) {
-        let standardFont = button.font ?? NSFont.menuBarFont(ofSize: 0)
-        // The small option draws the readings two points smaller, keeping equal-width digits so the item stays put.
-        let font =
-            smallMenuBarText
-            ? NSFont.monospacedDigitSystemFont(ofSize: standardFont.pointSize - 2, weight: .regular) : standardFont
-        func title(_ value: QuotaDisplay) -> String {
-            if modeFeedbackTimer != nil && value.hasCurrentPercentage {
-                return value.menuBarTitle + (percentageMode == .remaining ? " left" : " used")
-            }
-            return value.refreshing && !value.hasCurrentPercentage && value.restrictionMessage == nil
-                ? MenuBarBadges.loadingDots : value.menuBarTitle
-        }
+        let font = MenuBarBadges.font(small: smallMenuBarText)
         let providers = visibleProviders
-        let titles = providers.map { title(display(for: $0)) }
+        let titles = providers.map { MenuBarBadges.title(display(for: $0), showMode: modeFeedbackTimer != nil) }
         let animate =
             titles.contains(MenuBarBadges.loadingDots) && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             && (dropdown?.isVisible == true
@@ -859,6 +871,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let value = display(for: source)
             if !value.stale, let expiry = value.validUntil { deadlines.append(expiry) }
             if reading.fetchedAt > now { deadlines.append(reading.fetchedAt) }
+            if networkAvailable == false, dropdown.isVisible, page == .usage,
+                let reset = reading.windows.compactMap(\.resetsAt).filter({ $0 > now }).min()
+            {
+                // Retire saved amounts at their reset, even when no provider request is possible.
+                deadlines.append(reset)
+            }
             // A later reset can still trigger a new read after an earlier window or reading has expired.
             if !state.refreshing, canRefreshQuota(for: source), let reset = state.nextWindowReset {
                 deadlines.append(reset)
@@ -992,30 +1010,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func clearQuotaResults(_ source: UsageProvider) {
-        invalidate(source)
         let state = state(for: source)
+        state.needsVerification = true
         state.reading = nil
         state.failure = nil
         state.missingCLI = false
+        state.accountIssue = nil
         state.restrictionUnconfirmed = false
         state.consecutiveFailures = 0
         if source == .codex { resets.clearUnverifiedBalanceNotice(for: nil) }
         if source == .claude { claudeUsesLegacyReport = false }
     }
 
-    private func clearProviderResults(_ source: UsageProvider) {
-        clearQuotaResults(source)
+    private func clearTokenResults(_ source: UsageProvider) {
         let state = state(for: source)
         state.tokens = nil
         state.tokenFailure = nil
         state.lastTokenScan = .distantPast
+    }
+
+    private func clearProviderResults(_ source: UsageProvider) {
+        invalidate(source)
+        clearQuotaResults(source)
+        clearTokenResults(source)
+        let state = state(for: source)
         state.configurationGeneration += 1
         if source == .claude {
-            cancelClaudeConnectionCheck()
-            claudeConnectionStatus = .notConfigured
-            canDisconnectClaude = false
-            claudeSetupError = nil
+            state.profileObservation = nil
+            clearClaudeConnectionResults()
         }
+    }
+
+    private func clearClaudeConnectionResults() {
+        cancelClaudeConnectionCheck()
+        claudeConnectionGeneration &+= 1
+        claudeConnectionStatus = .notConfigured
+        canDisconnectClaude = false
+        claudeSetupError = nil
+    }
+
+    private func observeClaudeProfile(_ observation: ClaudeProfile.Observation) -> ClaudeProfileUpdate {
+        let previous = claude.profileObservation
+        // Independent quota and history tasks can finish on the main actor in either order.
+        if let previous, previous.time > observation.time {
+            return previous.identity == observation.identity ? .current : .superseded
+        }
+        claude.profileObservation = observation
+        if let previous, previous.identity == observation.identity { return .current }
+        guard previous != nil || observation.identity == nil else { return .current }
+        clearClaudeConnectionResults()
+        return .changed
     }
 
     private func refreshFromPanel() {
@@ -1079,26 +1123,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.countingTokens = true
         updateViews()
         Task(priority: .utility) {
+            var totals: TokenTotals?
+            var observation: ClaudeProfile.Observation?
+            var failure: String?
             var profileChanged = false
             do {
-                state.tokens = try await state.tokenReader.totals(for: source, now: asOf, claudeProfile: profile)
+                if source == .claude {
+                    let (result, observed) = await state.tokenReader.claudeTotals(now: asOf, profile: profile)
+                    observation = observed
+                    totals = try result.get()
+                } else {
+                    totals = try await state.tokenReader.codexTotals(now: asOf)
+                }
             } catch ClaudeProfile.ReadError.directoryChanged {
-                state.tokens = nil
                 profileChanged = true
             } catch {
-                state.tokens = nil
-                state.tokenFailure = "Local \(source.name) token history is unavailable. Refresh to try again."
+                failure = "Local \(source.name) token history is unavailable. Refresh to try again."
             }
-            state.lastTokenScan = asOf
-            state.tokenTimeZone = timeZone
             state.countingTokens = false
-            let obsolete =
+            var obsolete =
                 generation != state.configurationGeneration
                 || (source == .claude && profile != ClaudeProfile.resolve(defaults: defaults))
                 || asOf > Date() || !Calendar.current.isDateInToday(asOf) || timeZone != .current
+            var refreshClaudeQuota = false
             if obsolete {
-                state.tokens = nil
-                state.tokenFailure = nil
+                clearTokenResults(source)
+            } else if let observation {
+                switch observeClaudeProfile(observation) {
+                case .current: break
+                case .changed:
+                    clearQuotaResults(.claude)
+                    refreshClaudeQuota = observation.identity != nil
+                case .superseded: obsolete = true
+                }
+            }
+            if !obsolete {
+                state.tokens = totals
+                state.tokenFailure = failure
+                state.lastTokenScan = asOf
+                state.tokenTimeZone = timeZone
             }
             if obsolete || state.tokenRefreshPending || (profileChanged && !retryingProfile) {
                 state.tokenRefreshPending = false
@@ -1108,6 +1171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 state.tokenFailure =
                     "\(source.name)’s profile changed during refresh. QuotaBar will check again shortly."
             }
+            if refreshClaudeQuota { refreshClaudeAfterConfigurationChange() }
             if provider == source || dropdown?.isVisible == true { updateViews() }
         }
     }
@@ -1120,6 +1184,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if value.stale { refresh(source: .codex) }
         }
         if dropdown?.isVisible == true { refreshVisibleTokensIfDue() }
+        if networkAvailable == false {
+            updateViews()
+            return
+        }
         for source in enabledProviders {
             let state = state(for: source)
             let crossedReset = state.nextWindowReset.map { $0 <= now } == true
@@ -1169,25 +1237,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let profile = source == .claude ? ClaudeProfile.resolve(defaults: defaults) : nil
         updateViews()
         Task {
-            let (result, usesLegacyReport) = await Task.detached(priority: .utility) {
-                () -> (Result<QuotaReading?, Error>, Bool) in
+            let (result, usesLegacyReport, observation) = await Task.detached(priority: .utility) {
+                () -> (Result<QuotaReading?, Error>, Bool, ClaudeProfile.Observation?) in
                 guard let profile else {
-                    return (Result { try readCodex(needsUserIdentity) }, false)
+                    return (Result { try readCodex(needsUserIdentity) }, false, nil)
                 }
                 var legacy = trigger == .legacyCache
-                let reading = Result {
-                    try ClaudeProfile.read(at: profile) { _ in
-                        if !legacy {
-                            do {
-                                return try readClaude()
-                            } catch ClaudeUsageClient.Failure.unsupported {
-                                legacy = true
-                            }
+                let (reading, observed) = ClaudeProfile.observe(at: profile) { _ in
+                    if !legacy {
+                        do {
+                            return try readClaude()
+                        } catch ClaudeUsageClient.Failure.unsupported {
+                            legacy = true
                         }
-                        return try readLegacyClaude()
                     }
+                    return try readLegacyClaude()
                 }
-                return (reading, legacy)
+                return (reading, legacy, observed)
             }.value
             let requestedTrigger = state.refreshTrigger
             state.refreshTrigger = nil
@@ -1197,6 +1263,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 refresh(source: source, trigger: scheduledFollowUp ? .scheduled : .standard)
                 return
             }
+            var refreshClaudeTokens = false
+            if let observation {
+                switch observeClaudeProfile(observation) {
+                case .current: break
+                case .changed:
+                    clearQuotaResults(.claude)
+                    clearTokenResults(.claude)
+                    refreshClaudeTokens = observation.identity != nil
+                case .superseded:
+                    refresh(source: source)
+                    return
+                }
+            }
+            state.accountIssue = nil
+            if trigger != .legacyCache { state.completedToolChecks &+= 1 }
             if case .failure(ClaudeProfile.ReadError.directoryChanged) = result {
                 state.reading = nil
                 state.missingCLI = false
@@ -1239,6 +1320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 switch error as? QuotaError {
                 case .signInRequired?, .subscriptionRequired?:
                     // A verified sign-out or non-subscription session ends the previous subscription account.
+                    state.accountIssue = error as? QuotaError
                     state.reading = nil
                     state.restrictionUnconfirmed = false
                     resets.clearUnverifiedBalanceNotice(for: nil)
@@ -1262,6 +1344,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     ? [5.0, 15, 30, 60][state.consecutiveFailures - 1] : QuotaDisplay.refreshInterval
                 state.retryAt = quotaNow().addingTimeInterval(delay)
                 if retryOnFailure && !state.missingCLI { refresh(source: source) }
+            }
+            if refreshClaudeTokens {
+                if !state.countingTokens { refreshTokens(source: .claude) }
+                refreshClaudeConnectionStatus()
             }
             if enabledProviders.contains(source) {
                 updateViews()

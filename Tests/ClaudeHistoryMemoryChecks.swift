@@ -204,13 +204,62 @@ struct ClaudeHistoryMemoryChecks {
             bytesRead = 0
             try append(Data([32]), to: transcript)
             try expectTokens(31)
-            precondition(bytesRead <= 64 * 1024 + 1)
+            let sampleBudget = 64 * 1024 + TokenLogLine.oversizedPrefixSize
+            precondition(bytesRead <= sampleBudget + 1)
             bytesRead = 0
             let tail = Data([10]) + response(id: "after-oversized", output: 5) + Data([10])
             try append(tail, to: transcript)
             let recovered = try history.read(now: now)
-            precondition(recovered.allTime == 37 && recovered.partial && bytesRead <= 64 * 1024 + tail.count)
+            precondition(recovered.allTime == 37 && recovered.partial && bytesRead <= sampleBudget + tail.count)
             print("Claude history: 17 MiB unfinished row skipped on growth, following complete row counted.")
+
+            // The top-level user discriminator can follow other header fields, including a nested type.
+            // Completing this row with a newline must not turn provably non-usage content into partial usage.
+            let userHead = Data(#"{"parent":{"type":"other"},"type":"user","message":{"content":""#.utf8)
+            let userTail = Data(#""}}"#.utf8)
+            try (response(id: "replacement", output: 30) + Data([10])).write(to: transcript, options: .atomic)
+            try append(userHead, to: transcript)
+            try append(Data(repeating: 120, count: 17 * mebibyte), to: transcript)
+            try append(userTail, to: transcript)
+            try expectTokens(31)
+            bytesRead = 0
+            try append(tail, to: transcript)
+            try expectTokens(37)
+            precondition(bytesRead <= sampleBudget + tail.count)
+            bytesRead = 0
+            try expectTokens(37)
+            precondition(bytesRead == 0)
+
+            // A recognizable user header cannot establish whether the committed row is complete.
+            // Validate the suffix both on a cold scan and after reopening a previously unfinished row.
+            for (middle, ending) in [
+                (Data(), Data(#""BROKEN"#.utf8)),
+                (Data(), userTail + response(id: "joined", output: 4)),
+                (Data([1]), userTail),
+            ] {
+                try (response(id: "replacement", output: 30) + Data([10])).write(to: transcript, options: .atomic)
+                try append(userHead, to: transcript)
+                try append(Data(repeating: 120, count: 8 * mebibyte), to: transcript)
+                try append(middle, to: transcript)
+                try append(Data(repeating: 120, count: 9 * mebibyte), to: transcript)
+                try expectTokens(31)
+                bytesRead = 0
+                try append(ending + Data([10]), to: transcript)
+                let resumed = try history.read(now: now)
+                precondition(resumed.allTime == 31 && resumed.partial && bytesRead <= sampleBudget + ending.count + 1)
+                let cold = try ClaudeTokenHistory(home: home, calendar: calendar).read(now: now)
+                precondition(cold == resumed)
+            }
+            try (response(id: "replacement", output: 30) + Data([10]) + tail.dropFirst()).write(
+                to: transcript, options: .atomic)
+            // A nested user discriminator alone cannot classify an oversized assistant row.
+            let assistantHead = Data(
+                #"{"parent":{"type":"user"},"type":"assistant","message":{"content":""#.utf8)
+            try append(assistantHead, to: transcript)
+            try append(Data(repeating: 120, count: 17 * mebibyte), to: transcript)
+            try append(userTail + Data([10]), to: transcript)
+            let incomplete = try history.read(now: now)
+            precondition(incomplete.allTime == 37 && incomplete.partial)
         }
     }
 

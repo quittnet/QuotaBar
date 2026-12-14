@@ -79,6 +79,12 @@ struct DetailsDisclosureSlot: NSViewRepresentable {
 
 @MainActor
 final class DropdownPanel: NSPanel {
+    private final class Document: NSView {
+        override var isFlipped: Bool { true }
+    }
+
+    private enum ScrollTarget { case top, details }
+
     private final class SettingsHost: NSHostingController<Dashboard> {
         override func viewDidLayout() {
             super.viewDidLayout()
@@ -99,13 +105,16 @@ final class DropdownPanel: NSPanel {
     private let dashboard: NSHostingController<Dashboard>
     private let surface = DropdownSurface(frame: .zero)
     private var settingsDashboard: NSHostingController<Dashboard>?
-    private let body = NSView()
+    private let viewport = NSScrollView()
+    private let body = Document()
+    private let maximumHeight: CGFloat
+    private var scrollTarget: ScrollTarget?
     private let footer: NSHostingView<AnyView>
     private let disclosure = DetailsDisclosureButton(title: "Details", target: nil, action: nil)
     private weak var disclosureSlot: DetailsDisclosureSlot.Slot?
     private weak var anchor: NSStatusBarButton?
     private var anchorObservers: [NSObjectProtocol] = []
-    private var fittedScreenSize: NSSize?
+    private var lastGeometry: AnchorGeometry?
     private var isFittingDashboard = false
     private var globalClick: Any?
     private var localMonitor: Any?
@@ -114,8 +123,9 @@ final class DropdownPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    init(dashboard: NSHostingController<Dashboard>) {
+    init(dashboard: NSHostingController<Dashboard>, maximumHeight: CGFloat = .greatestFiniteMagnitude) {
         self.dashboard = dashboard
+        self.maximumHeight = maximumHeight
         footer = NSHostingView(rootView: AnyView(EmptyView()))
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         title = "QuotaBar"
@@ -132,7 +142,15 @@ final class DropdownPanel: NSPanel {
         let container = NSViewController()
         container.view = surface
         container.addChild(dashboard)
-        surface.addSubview(body)
+        viewport.drawsBackground = false
+        viewport.borderType = .noBorder
+        viewport.hasHorizontalScroller = false
+        viewport.horizontalScrollElasticity = .none
+        viewport.verticalScrollElasticity = .none
+        viewport.scrollerStyle = .overlay
+        viewport.autohidesScrollers = true
+        viewport.documentView = body
+        surface.addSubview(viewport)
         surface.addSubview(footer)
         disclosure.isBordered = false
         disclosure.alignment = .left
@@ -153,6 +171,12 @@ final class DropdownPanel: NSPanel {
     /// The primary dashboard remains the mounted page model and keeps its view/controller identity.
     /// The Settings controls stay in one native host. Hidden hosts do not enter fitting or event routing.
     func presentPage(_ model: Dashboard) {
+        let previous = dashboard.rootView
+        if previous.page != model.page || previous.settingsTab != model.settingsTab {
+            scrollTarget = .top
+        } else if model.page == .usage, previous.detailsExpanded != model.detailsExpanded {
+            scrollTarget = model.detailsExpanded ? .details : .top
+        }
         surface.style = model.dropdownAppearance
         guard model.page == .settings else {
             hideSettings()
@@ -170,7 +194,8 @@ final class DropdownPanel: NSPanel {
             contentViewController?.addChild(renderer)
         }
         if renderer.view.superview == nil {
-            body.addSubview(renderer.view, positioned: .above, relativeTo: dashboard.view)
+            // Settings must be the frontmost sibling, even after Details has moved into the document.
+            body.addSubview(renderer.view)
         }
         renderer.view.isHidden = false
         var page = model
@@ -239,6 +264,7 @@ final class DropdownPanel: NSPanel {
         dashboard.view.isHidden = false
         stopTrackingAnchor()
         anchor = button
+        scrollTarget = .top
         fitToDashboard(at: geometry)
         makeKeyAndOrderFront(nil)
         button.highlight(true)
@@ -258,23 +284,43 @@ final class DropdownPanel: NSPanel {
 
     private func anchorGeometryChanged() {
         guard isVisible, let anchor, let geometry = AnchorGeometry(anchor) else { return }
-        if fittedScreenSize != geometry.limits.size {
+        if lastGeometry?.limits.size != geometry.limits.size {
             fitToDashboard(at: geometry)
         } else {
             place(size: frame.size, at: geometry)
         }
     }
 
+    // AppKit can briefly detach the status item from its screen as badges resize.
+    // Keep the visible panel usable until the next screen or position notification.
+    private var currentGeometry: AnchorGeometry? {
+        anchor.flatMap(AnchorGeometry.init) ?? lastGeometry
+    }
+
     func fitToDashboard() {
-        guard let anchor, let geometry = AnchorGeometry(anchor) else { return }
+        guard let geometry = currentGeometry else { return }
         fitToDashboard(at: geometry)
     }
 
     func expandedUsagePNG() -> Data? {
         guard isVisible, dashboard.rootView.page == .usage, dashboard.rootView.detailsExpanded,
-            let content = contentView, let anchor, let geometry = AnchorGeometry(anchor)
+            let geometry = currentGeometry
         else { return nil }
         fitToDashboard(at: geometry)
+        if viewport.hasVerticalScroller {
+            // Render an unbounded copy offscreen. The visible panel keeps its position, responder and scroll offset.
+            let host = NSHostingController(rootView: dashboard.rootView)
+            host.sizingOptions = []
+            let copy = DropdownPanel(dashboard: host)
+            copy.appearance = effectiveAppearance
+            copy.fitToDashboard(at: geometry, forExport: true)
+            return copy.usagePNG()
+        }
+        return usagePNG()
+    }
+
+    private func usagePNG() -> Data? {
+        guard let content = contentView else { return nil }
         content.layoutSubtreeIfNeeded()
         content.displayIfNeeded()
         let bounds = content.bounds
@@ -296,23 +342,26 @@ final class DropdownPanel: NSPanel {
     private func settingsDidLayout(_ host: SettingsHost) {
         guard !isFittingDashboard, isVisible, !host.view.isHidden,
             let previousSize = dashboard.rootView.hostedSettingsSize,
-            let anchor, let geometry = AnchorGeometry(anchor)
+            let geometry = currentGeometry
         else { return }
         // AppKit switches can adopt their small control size after the gear's click handler returns.
-        if host.sizeThatFits(in: geometry.limits.size) != previousSize {
+        let proposal = CGSize(width: geometry.limits.width, height: min(maximumHeight, geometry.limits.height))
+        if host.sizeThatFits(in: proposal) != previousSize {
             fitToDashboard(at: geometry)
         }
     }
 
-    private func fitToDashboard(at geometry: AnchorGeometry) {
+    private func fitToDashboard(at geometry: AnchorGeometry, forExport: Bool = false) {
         isFittingDashboard = true
         defer { isFittingDashboard = false }
         let limits = geometry.limits
+        let heightLimit = forExport ? .greatestFiniteMagnitude : min(limits.height, maximumHeight)
+        let previousOffset = viewport.contentView.bounds.minY
         let showsFooter = dashboard.rootView.page == .usage
         let renderer = dashboard.rootView.hostedSettingsSize == nil ? dashboard : settingsDashboard ?? dashboard
         renderer.view.layoutSubtreeIfNeeded()
         // Give Settings the screen height so it can compact its controls within the same column.
-        let proposedHeight = renderer.rootView.page == .settings ? limits.height : CGFloat.greatestFiniteMagnitude
+        let proposedHeight = renderer.rootView.page == .settings ? heightLimit : CGFloat.greatestFiniteMagnitude
         let proposal = CGSize(width: limits.width, height: proposedHeight)
         var size = renderer.sizeThatFits(in: proposal)
         if renderer !== dashboard, renderer.view.frame.size != size {
@@ -335,27 +384,34 @@ final class DropdownPanel: NSPanel {
         let footerHeight = showsFooter ? ceil(footer.fittingSize.height) : 0
         let bodyHeight = ceil(size.height)
         let widthScale = min(1, width / max(1, size.width))
-        let height = min(ceil(bodyHeight * widthScale) + footerHeight, limits.height)
+        let documentHeight = ceil(bodyHeight * widthScale)
+        let height = min(documentHeight + footerHeight, heightLimit)
         guard width > 0, height > 0 else { return }
-        fittedScreenSize = limits.size
-        place(size: NSSize(width: width, height: height), at: geometry)
+        if forExport {
+            setContentSize(NSSize(width: width, height: height))
+        } else {
+            place(size: NSSize(width: width, height: height), at: geometry)
+        }
         footer.frame = NSRect(x: 0, y: 0, width: width, height: footerHeight)
         let availableHeight = max(0, height - footerHeight)
-        let scale = min(widthScale, availableHeight / max(1, bodyHeight))
-        // Scale the rendered SwiftUI content, keeping AppKit's event coordinates in window points.
-        // Scaling an ancestor's bounds leaves hosted control frames and pointer routing out of sync.
-        if renderer.rootView.contentScale != scale { renderer.rootView.contentScale = scale }
-        body.frame = NSRect(x: 0, y: footerHeight, width: width, height: availableHeight)
-        if showsFooter {
-            // Usage exposes its full intrinsic height even when the screen constrains its viewport.
-            dashboard.view.frame = NSRect(x: 0, y: (availableHeight - bodyHeight) / 2, width: width, height: bodyHeight)
-        } else {
-            dashboard.view.frame = body.bounds
-        }
+        // A short screen constrains only the viewport. The full-size document stays readable and interactive.
+        if renderer.rootView.contentScale != widthScale { renderer.rootView.contentScale = widthScale }
+        viewport.hasVerticalScroller = documentHeight > availableHeight
+        viewport.frame = NSRect(x: 0, y: footerHeight, width: width, height: availableHeight)
+        body.frame = NSRect(x: 0, y: 0, width: width, height: documentHeight)
+        dashboard.view.frame = NSRect(x: 0, y: (documentHeight - bodyHeight) / 2, width: width, height: bodyHeight)
         if renderer !== dashboard { renderer.view.frame = dashboard.view.frame }
+        viewport.layoutSubtreeIfNeeded()
         disclosure.isHidden = !showsFooter
         if showsFooter {
             let expanded = dashboard.rootView.detailsExpanded
+            // Clip the expanded button with its SwiftUI slot. Preserve the same accessibility element and focus.
+            let parent: NSView = expanded ? body : surface
+            if disclosure.superview !== parent {
+                let hadFocus = firstResponder === disclosure
+                parent.addSubview(disclosure)
+                if hadFocus { makeFirstResponder(disclosure) }
+            }
             let host = expanded ? dashboard.view : footer
             host.layoutSubtreeIfNeeded()
             if let disclosureSlot { placeDisclosure(in: disclosureSlot) }
@@ -370,6 +426,20 @@ final class DropdownPanel: NSPanel {
                 NSAccessibility.post(element: disclosure, notification: .valueChanged)
             }
         }
+        switch scrollTarget {
+        case .top: scroll(to: 0)
+        case .details: scroll(to: disclosure.frame.minY - 12)
+        case nil: scroll(to: previousOffset)
+        }
+        scrollTarget = nil
+    }
+
+    private func scroll(to offset: CGFloat) {
+        let clip = viewport.contentView
+        let y = max(0, min(offset, body.frame.height - clip.bounds.height))
+        guard clip.bounds.minY != y else { return }
+        clip.scroll(to: NSPoint(x: 0, y: y))
+        viewport.reflectScrolledClipView(clip)
     }
 
     fileprivate func placeDisclosure(in slot: DetailsDisclosureSlot.Slot) {
@@ -377,8 +447,7 @@ final class DropdownPanel: NSPanel {
         let host = model.detailsExpanded ? dashboard.view : footer
         guard model.page == .usage, slot.window === self, slot.isDescendant(of: host) else { return }
         disclosureSlot = slot
-        // Keep the hit target in the scaled body's coordinates on smaller screens.
-        disclosure.frame = slot.convert(slot.bounds, to: contentView)
+        disclosure.frame = slot.convert(slot.bounds, to: disclosure.superview)
         disclosure.bounds.size = slot.bounds.size
     }
 
@@ -389,6 +458,7 @@ final class DropdownPanel: NSPanel {
     }
 
     private func place(size: NSSize, at geometry: AnchorGeometry) {
+        lastGeometry = geometry
         let limits = geometry.limits
         let buttonRect = geometry.buttonRect
         let x = max(limits.minX, min(buttonRect.midX - size.width / 2, limits.maxX - size.width))
@@ -438,6 +508,7 @@ final class DropdownPanel: NSPanel {
         localMonitor = nil
         anchor?.highlight(false)
         anchor = nil
+        lastGeometry = nil
     }
 
     override func close() {
@@ -469,6 +540,25 @@ final class DropdownPanel: NSPanel {
         if event.type == .keyDown {
             guard event.window === self || (event.window == nil && isKeyWindow) else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if modifiers.isEmpty && viewport.hasVerticalScroller {
+                let visible = viewport.documentVisibleRect
+                let step = max(1, visible.height - 24)
+                switch event.specialKey {
+                case .pageUp:
+                    scroll(to: visible.minY - step)
+                    return true
+                case .pageDown:
+                    scroll(to: visible.minY + step)
+                    return true
+                case .home:
+                    scroll(to: 0)
+                    return true
+                case .end:
+                    scroll(to: body.frame.height)
+                    return true
+                default: break
+                }
+            }
             if modifiers == .command {
                 switch event.charactersIgnoringModifiers?.lowercased() {
                 case "r":

@@ -1,6 +1,9 @@
 import AppKit
 import SwiftUI
 
+// Select the State property wrapper explicitly on command-line SDKs that also declare a State macro.
+private typealias LocalState<Value> = State<Value>
+
 extension UsageProvider {
     var accentColor: NSColor {
         switch self {
@@ -47,6 +50,23 @@ struct Dashboard: View {
         let missingCLI: Bool
         let tokens: TokenTotals?
         let countingTokens: Bool
+        var accountIssue: QuotaError?
+        var completedToolChecks: UInt64 = 0
+
+        var lastReport: String? {
+            guard let reading = display.reading, reading.fetchedAt <= display.now else { return nil }
+            return display.reportTime(reading.fetchedAt)
+        }
+
+        var savedLimits: [String] {
+            guard lastReport != nil, !missingCLI, accountIssue == nil, !display.restrictionUnconfirmed,
+                display.reading?.ordinaryUsageAllowed != false
+            else { return [] }
+            return display.windows.filter { !display.hasReset($0) }.map { window in
+                "Saved " + QuotaDisplay.name(window).lowercased() + " · " + display.formattedPercentage(for: window)
+                    + (display.percentageMode == .remaining ? " left" : " used")
+            }
+        }
 
         func dailyUsage(mode: DailyUsageMode) -> String? {
             let unavailable: String
@@ -76,11 +96,13 @@ struct Dashboard: View {
     private var updater: UpdateController { .shared }
 
     private(set) var display: QuotaDisplay
+    var offline = false
     private(set) var summaries: [Summary]
     let nextAutoRefresh: Date?
     let selectProvider: @MainActor @Sendable (UsageProvider) -> Void
     let providerSelection: ProviderSelection
     let selectProviderSelection: @MainActor @Sendable (ProviderSelection) -> Void
+    var toolSelections: [UsageProvider: ProviderExecutable.Configuration] = [:]
     let chooseCLI: (UsageProvider) -> Void
     let automaticCLI: (UsageProvider) -> Void
     let menuLayout: MenuBarLayout
@@ -99,6 +121,7 @@ struct Dashboard: View {
     var dropdownAppearance = DropdownAppearance.glass
     var selectDropdownAppearance: (@MainActor @Sendable (DropdownAppearance) -> Void)? = nil
     var settingsTab = SettingsTab.dropdown
+    var settingsVisit: UInt64 = 0
     /// Without this, Settings shows every section on one page.
     var selectSettingsTab: (@MainActor @Sendable (SettingsTab) -> Void)? = nil
     let page: Page
@@ -141,10 +164,12 @@ struct Dashboard: View {
 
     /// Settings is cached across visits. Drop provider and profile data as soon as its host becomes hidden.
     mutating func discardHiddenSettingsData() {
+        isPresented = false
         display = QuotaDisplay(
             reading: nil, now: display.now, failed: false, refreshing: false,
             provider: display.provider, percentageMode: display.percentageMode)
         summaries = []
+        toolSelections = [:]
         failure = nil
         tokens = nil
         tokenFailure = nil
@@ -180,6 +205,10 @@ struct Dashboard: View {
         } else if let hostedSettingsSize {
             Color.clear.frame(width: hostedSettingsSize.width, height: hostedSettingsSize.height)
                 .allowsHitTesting(false).accessibilityHidden(true)
+        } else if page == .settings && (settingsTab == .more || selectSettingsTab == nil) {
+            // Swapping between two ViewThatFits branches can discard the disclosure state
+            // just as the path becomes visible. Let the panel scroll a single tools view.
+            settingsPage(compact: false).id(settingsVisit).scaleEffect(contentScale)
         } else if page == .settings {
             ViewThatFits(in: .vertical) {
                 settingsPage(compact: false)
@@ -202,6 +231,21 @@ struct Dashboard: View {
 
     private var usagePage: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if offline {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Offline").font(.headline)
+                        Text("Limits will refresh when you reconnect.")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } icon: {
+                    Image(systemName: "wifi.slash").accessibilityHidden(true)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("offline-status")
+                .padding(.bottom, 12)
+            }
             ForEach(summaries, id: \.display.provider) { summary in
                 if summary.display.provider != summaries.first?.display.provider {
                     if dropdownAppearance == .glass {
@@ -211,7 +255,7 @@ struct Dashboard: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 0) {
-                    limitSection(summary.display, failure: summary.failure, missingCLI: summary.missingCLI)
+                    limitSection(summary)
                     if let daily = summary.dailyUsage(mode: dailyUsageMode) {
                         Text(verbatim: "Today · " + daily)
                             .font(.callout).foregroundStyle(.secondary).monospacedDigit()
@@ -270,7 +314,9 @@ struct Dashboard: View {
     }
 
     @ViewBuilder
-    private func limitSection(_ display: QuotaDisplay, failure: String?, missingCLI: Bool) -> some View {
+    private func limitSection(_ summary: Summary) -> some View {
+        let display = summary.display
+        let failure = summary.failure
         HStack(spacing: 7) {
             if dropdownAppearance == .glass {
                 let badge = RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -289,11 +335,18 @@ struct Dashboard: View {
             Text(display.provider.name)
                 .font(.system(size: dropdownAppearance == .glass ? 16 : 15, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
+                .layoutPriority(1)
             Spacer()
+            if offline, let time = summary.lastReport {
+                Text(verbatim: "Last report " + time)
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.bottom, dropdownAppearance == .glass ? 8 : 12)
 
-        if missingCLI {
+        if summary.missingCLI {
             VStack(alignment: .leading, spacing: 6) {
                 if let failure {
                     Text(failure).fixedSize(horizontal: false, vertical: true)
@@ -308,6 +361,21 @@ struct Dashboard: View {
             .font(.callout)
         } else if let restriction = display.restrictionMessage {
             Text(restriction).font(.callout).foregroundStyle(.secondary)
+        } else if offline {
+            let saved = summary.savedLimits
+            VStack(alignment: .leading, spacing: 4) {
+                if display.reading?.ordinaryUsageAllowed == false || display.restrictionUnconfirmed {
+                    Text("Last report showed a usage restriction.")
+                } else if saved.isEmpty {
+                    Text(summary.lastReport == nil ? "No saved limits" : "No unexpired limits in the last report")
+                }
+                ForEach(Array(saved.enumerated()), id: \.offset) { _, text in
+                    Text(verbatim: text).monospacedDigit()
+                        .accessibilityLabel(display.provider.name + ". " + text)
+                }
+            }
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
         } else if let failure, !display.refreshing {
             Label(failure, systemImage: "exclamationmark.circle")
                 .font(.callout)
@@ -389,14 +457,14 @@ struct Dashboard: View {
                         : "Includes input, output and cached tokens recorded in local \(display.provider.name) history. Day boundaries use your Mac’s time zone."
                 )
 
-            if display.stale || display.restrictionMessage != nil, !display.windows.isEmpty {
+            if !offline, display.stale || display.restrictionMessage != nil, !display.windows.isEmpty {
                 Text(display.stale ? "Last reported limits" : "Reported quota windows").font(.headline)
                 ForEach(Array(display.windows.enumerated()), id: \.offset) { _, window in
                     quotaRow(window, display: display)
                 }
             }
 
-            if failure == nil && display.windows.isEmpty && display.restrictionMessage == nil {
+            if !offline && failure == nil && display.windows.isEmpty && display.restrictionMessage == nil {
                 Text(
                     display.provider == .claude
                         ? "API-billed sessions show local usage history."
@@ -651,8 +719,21 @@ struct Dashboard: View {
         .pickerStyle(.menu)
     }
 
+    var previewReadings: [QuotaDisplay] {
+        let readings = menuLayout.showsBoth ? summaries.map(\.display) : [display]
+        return readings.map { reading in
+            var value = reading
+            value.menuBarLimits = menuBarLimits[value.provider] ?? value.menuBarLimits
+            value.compactLimits = compactLimits
+            value.percentageMode = display.percentageMode
+            return value
+        }
+    }
+
     private func menuBarSettings(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: compact ? 4 : 7) {
+            MenuBarPreview(readings: previewReadings, logos: menuLayout.showsLogos, small: smallText)
+                .padding(.bottom, compact ? 0 : 3)
             if providerSelection == .both {
                 settingsMenuRow("Menu Bar Shows") {
                     Picker(
@@ -710,21 +791,12 @@ struct Dashboard: View {
         VStack(alignment: .leading, spacing: 7) {
             settingsHeading("Command-Line Tools", systemImage: "terminal")
             ForEach(UsageProvider.allCases, id: \.self) { source in
-                HStack(spacing: 6) {
-                    Image(nsImage: ProviderLogo.image(for: source))
-                        .renderingMode(.template)
-                        .resizable()
-                        .frame(width: 14, height: 14)
-                        .foregroundStyle(Color(nsColor: source.accentColor))
-                        .accessibilityHidden(true)
-                    Text(source.name)
-                    Spacer()
-                    Button("Choose…") { chooseCLI(source) }
-                        .accessibilityLabel("Choose trusted \(source.name) executable")
-                        .help("Choose a trusted \(source.name) executable")
-                    Button("Use Automatic") { automaticCLI(source) }
-                        .accessibilityLabel("Use automatic \(source.name) detection")
-                }
+                ToolSettingsRow(
+                    source: source, configuration: toolSelections[source] ?? .automatic,
+                    summary: summaries.first { $0.display.provider == source }, offline: offline,
+                    legacy: source == .claude && claudeUsesLegacyReport,
+                    choose: { chooseCLI(source) }, automatic: { automaticCLI(source) },
+                    refresh: canRefresh ? refresh : nil)
             }
         }
         if providerSelection != .codex {
@@ -880,8 +952,11 @@ struct Dashboard: View {
         VStack(alignment: .leading, spacing: 9) {
             if let tokens {
                 if tokens.partial && tokens.hasRetainedUsage {
-                    Text("Partial history · Totals cover the readable records.")
-                        .font(.callout).foregroundStyle(.secondary)
+                    Text(
+                        "Partial history. Unreadable, oversized or conflicting records can leave gaps in these totals."
+                    )
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 if tokens.hasRetainedUsage || (!showSpend && tokens.claudeStatsLifetime != nil) {
                     TokenHistoryTable(totals: tokens, provider: display.provider, showSpend: showSpend)
@@ -967,22 +1042,26 @@ struct Dashboard: View {
         }
     }
 
-    /// The usage bar. With a forecast, a lighter stretch shows the change projected by the reset.
+    /// Fill is always the reported amount. A contrasting tick marks the estimate at reset.
     private func quotaBar(_ percentage: Double, projected: Double?, display: QuotaDisplay) -> some View {
         let accent = Color(nsColor: display.provider.accentColor)
         func fraction(_ value: Double) -> CGFloat { CGFloat(min(max(value / 100, 0), 1)) }
-        let solid = min(percentage, projected ?? percentage)
-        let reach = max(percentage, projected ?? percentage)
         return GeometryReader { geometry in
             ZStack(alignment: .leading) {
-                Capsule().fill(.quaternary)
-                if reach > solid {
-                    Capsule().fill(accent.opacity(0.35)).frame(width: geometry.size.width * fraction(reach))
+                Capsule().fill(.quaternary).frame(height: 5)
+                Capsule().fill(accent).frame(width: geometry.size.width * fraction(percentage), height: 5)
+                if let projected {
+                    let position = geometry.size.width * fraction(projected)
+                    Capsule()
+                        .fill(Color.primary)
+                        .overlay(Capsule().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1))
+                        .frame(width: 4, height: 11)
+                        .offset(x: max(0, min(position - 2, geometry.size.width - 4)))
                 }
-                Capsule().fill(accent).frame(width: geometry.size.width * fraction(solid))
             }
+            .frame(maxHeight: .infinity)
         }
-        .frame(height: 5)
+        .frame(height: 11)
         .accessibilityHidden(true)
     }
 
@@ -995,7 +1074,7 @@ struct Dashboard: View {
             .font(.callout).monospacedDigit().foregroundStyle(.secondary)
             .accessibilityLabel(accessibleName + ". " + spokenCountdown)
         let forecastText = forecast.map { text in
-            Text(QuotaDisplay.shortPaceForecastText(text))
+            Text("Forecast · " + QuotaDisplay.shortPaceForecastText(text))
                 .font(.callout.weight(warns ? .medium : .regular)).monospacedDigit()
                 .foregroundStyle(warns ? .primary : .secondary)
                 .help(text + ". This is an estimate.")
@@ -1013,6 +1092,220 @@ struct Dashboard: View {
                 forecastText
             }
         }
+    }
+}
+
+struct ToolStatus {
+    let label: String
+    let guidance: String?
+
+    init(summary: Dashboard.Summary?, offline: Bool, legacy: Bool) {
+        guard let summary else {
+            label = "Disabled"
+            guidance = nil
+            return
+        }
+        let display = summary.display
+        if summary.missingCLI {
+            label = "Setup needed"
+            guidance = summary.failure
+        } else if offline {
+            label = "Offline"
+            guidance = nil
+        } else if display.refreshing {
+            label = "Checking…"
+            guidance = nil
+        } else if let issue = summary.accountIssue {
+            label = issue == .signInRequired ? "Sign-in needed" : "Switch account"
+            guidance = summary.failure
+        } else if let failure = summary.failure {
+            label = "Check failed"
+            guidance = failure
+        } else if let restriction = display.restrictionMessage {
+            label = "Restricted"
+            guidance = restriction
+        } else if legacy {
+            label = "Status line"
+            guidance = display.hasCurrentPercentage ? nil : "Open a Claude Code session to send a new report."
+        } else if display.hasCurrentPercentage {
+            label = "Connected"
+            guidance = nil
+        } else {
+            label = display.stale ? "Out of date" : "No current limits"
+            guidance = "Press ⌘R to check again."
+        }
+    }
+}
+
+private struct ToolSettingsRow: View {
+    let source: UsageProvider
+    let configuration: ProviderExecutable.Configuration
+    let summary: Dashboard.Summary?
+    let offline: Bool
+    let legacy: Bool
+    let choose: () -> Void
+    let automatic: () -> Void
+    let refresh: (() -> Void)?
+    @LocalState private var revealingPath = false
+
+    var body: some View {
+        let status = ToolStatus(summary: summary, offline: offline, legacy: legacy)
+        let mode = configuration == .automatic ? "Automatic" : "Selected file"
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(nsImage: ProviderLogo.image(for: source))
+                    .renderingMode(.template)
+                    .resizable()
+                    .frame(width: 14, height: 14)
+                    .foregroundStyle(Color(nsColor: source.accentColor))
+                    .accessibilityHidden(true)
+                Text(source.name).fontWeight(.medium)
+                Spacer()
+                Text(status.label).font(.callout).foregroundStyle(status.guidance == nil ? .secondary : .primary)
+                if let summary, !summary.missingCLI, !offline, !summary.display.refreshing,
+                    summary.failure != nil || summary.display.stale, let refresh
+                {
+                    Button("Refresh", action: refresh)
+                        .help("Refresh enabled providers (⌘R)")
+                        .accessibilityLabel("Refresh limits after \(source.name) check")
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("tool-status-" + source.rawValue)
+            Text(verbatim: mode + (summary?.lastReport.map { " · Last report " + $0 } ?? ""))
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let guidance = status.guidance {
+                Text(guidance).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 6) {
+                Button("Choose…", action: choose)
+                    .accessibilityLabel("Choose trusted \(source.name) executable")
+                    .help("Choose a trusted \(source.name) executable")
+                if configuration != .automatic {
+                    Button("Use Automatic", action: automatic)
+                        .accessibilityLabel("Use automatic \(source.name) detection")
+                }
+                Spacer(minLength: 0)
+                Button(revealingPath ? "Hide Path" : "Show Path") { revealingPath.toggle() }
+                    .buttonStyle(.link)
+                    .accessibilityLabel((revealingPath ? "Hide " : "Show ") + source.name + " executable path")
+                    .accessibilityIdentifier("tool-path-" + source.rawValue)
+            }
+            if revealingPath {
+                Group {
+                    switch configuration {
+                    case .selected(let path):
+                        Self.pathLabel(path ?? "The saved selection is unreadable. Choose the executable again.")
+                    case .automatic:
+                        AutomaticToolPath(source: source, check: summary?.completedToolChecks)
+                    }
+                }
+                .accessibilityIdentifier("tool-location-" + source.rawValue)
+            }
+        }
+        .onChange(of: configuration) { revealingPath = false }
+    }
+
+    private struct AutomaticToolPath: View {
+        let source: UsageProvider
+        let check: UInt64?
+        @LocalState private var path: String?
+        private struct Lookup: Hashable {
+            let source: UsageProvider
+            let check: UInt64?
+        }
+        @MainActor private static var inFlight: [Lookup: Task<String?, Never>] = [:]
+
+        var body: some View {
+            ToolSettingsRow.pathLabel(path ?? "Looking for a signed CLI…")
+                .task(id: check) {
+                    path = nil
+                    guard !Task.isCancelled else { return }
+                    let result = await resolve()
+                    if !Task.isCancelled { path = result ?? "No signed CLI found. Choose a trusted file." }
+                }
+        }
+
+        // Reopening the disclosure during signature verification can share the pending lookup.
+        // Do not retain paths after completion or reuse one across a new provider check.
+        @MainActor private func resolve() async -> String? {
+            let key = Lookup(source: source, check: check)
+            if let task = Self.inFlight[key] { return await task.value }
+            let task = Task.detached(priority: .utility) { [source] in
+                let paths = ProviderCLIPaths()
+                let candidates =
+                    source == .codex
+                    ? QuotaSource.preferredCLIs(in: paths.home) : ClaudeUsageClient.preferredCLIs(in: paths.home)
+                return paths.automaticExecutable(named: source.rawValue, preferred: candidates)?.path
+            }
+            Self.inFlight[key] = task
+            defer { Self.inFlight[key] = nil }
+            return await task.value
+        }
+    }
+
+    private static func pathLabel(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.system(.caption, design: .monospaced))
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct MenuBarPreview: View {
+    let readings: [QuotaDisplay]
+    let logos: Bool
+    let small: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let font = MenuBarBadges.font(small: small)
+        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)!
+        VStack(spacing: 4) {
+            if readings.count == 2 {
+                let style = MenuBarBadges.Style(
+                    codex: MenuBarBadges.title(readings[0]), claude: MenuBarBadges.title(readings[1]),
+                    logos: logos, font: font, appearance: appearance, increaseContrast: contrast == .increased)
+                let image = MenuBarBadges(style: style, loadingPhase: nil).image
+                Text("Menu bar preview · \(Int(image.size.width)) pt wide")
+                    .font(.caption).foregroundStyle(.secondary)
+                if image.size.width <= 260 {
+                    Image(nsImage: image).renderingMode(logos ? .template : .original)
+                } else {
+                    // Show both full-size readings even when the actual badge is wider than Settings.
+                    VStack(alignment: .leading, spacing: 2) {
+                        single(readings[0], font: font, appearance: appearance)
+                        single(readings[1], font: font, appearance: appearance)
+                    }
+                }
+            } else if let reading = readings.first {
+                Text("Menu bar preview · \(reading.provider.name)")
+                    .font(.caption).foregroundStyle(.secondary)
+                single(reading, font: font, appearance: appearance)
+            }
+        }
+        .padding(.vertical, 7)
+        .frame(width: 260)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Menu bar preview")
+        .accessibilityValue(readings.map(\.accessibilityTitle).joined(separator: ". "))
+        .accessibilityIdentifier("menu-bar-preview")
+    }
+
+    private func single(_ reading: QuotaDisplay, font: NSFont, appearance: NSAppearance) -> some View {
+        HStack(spacing: 3) {
+            if logos {
+                Image(nsImage: ProviderLogo.image(for: reading.provider)).renderingMode(.template)
+            }
+            let color = reading.provider.menuBarColor(in: appearance, increaseContrast: contrast == .increased)
+            Text(verbatim: MenuBarBadges.title(reading)).font(Font(font))
+                .foregroundStyle(logos ? Color.primary : Color(nsColor: color))
+        }
+        .frame(height: 18)
     }
 }
 
@@ -1048,10 +1341,8 @@ struct ProviderGlass: View {
 }
 
 private struct CopyUsageButton: View {
-    // Select the State property wrapper explicitly on command-line SDKs that also declare a State macro.
-    private typealias CopyFeedbackState = State<Bool>
     let copy: @MainActor () -> Bool
-    @CopyFeedbackState private var copied = false
+    @LocalState private var copied = false
 
     var body: some View {
         Button {
@@ -1209,9 +1500,6 @@ private struct DetailsChoiceButton: View {
                                         LinearGradient(
                                             colors: [tint.opacity(scheme == .dark ? 0.42 : 0.24), tint.opacity(0.13)],
                                             startPoint: .topLeading, endPoint: .bottomTrailing))
-                                }
-                                .overlay {
-                                    shape.strokeBorder(.white.opacity(scheme == .dark ? 0.16 : 0.70), lineWidth: 0.5)
                                 }
                         } else {
                             shape.fill(Color(nsColor: .controlBackgroundColor))

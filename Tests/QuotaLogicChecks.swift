@@ -12,6 +12,7 @@ struct QuotaLogicChecks {
         try await checkResetNoticeOnSignOut()
         checkMenuBarLimitsSetting()
         checkMenuBarLayoutSetting()
+        try await checkDashboardStatus()
         checkTokenSpendSetting()
         checkDropdownAppearanceSetting()
         checkDailyUsageSetting()
@@ -29,6 +30,8 @@ struct QuotaLogicChecks {
         try await checkOverlappingConnectionChecks()
         try await checkLiveRefreshDuringClaudeCacheRead()
         try await checkClaudeProfiles()
+        try await checkClaudeProfileLinkRetarget()
+        try await checkClaudeProfileIdentityLoss()
         try await checkClaudeProfileLinkChangedDuringRefresh()
         try await checkClaudeAuthenticationSwitch()
         print("Passed \(reports) quota display scenarios and \(transitions) account restriction transitions.")
@@ -87,6 +90,67 @@ struct QuotaLogicChecks {
         precondition(zip(forecast, forecast.dropFirst()).allSatisfy { $0 < $1 } && forecast.last == reset)
     }
 
+    static func checkDashboardStatus() async throws {
+        let suite = testPreferencesDomain()
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("both", forKey: "providerSelection")
+        defaults.set("both", forKey: "menuBarLayout")
+        defaults.set("claude", forKey: "selectedProvider")
+        let now = Date()
+        let codex = QuotaReading(
+            fetchedAt: now - 10,
+            windows: [
+                QuotaWindow(minutes: 300, remaining: 65, resetsAt: now + 7200),
+                QuotaWindow(minutes: 10080, remaining: 80, resetsAt: now + 300_000),
+            ])
+        let claude = QuotaReading(
+            fetchedAt: now - 90, windows: [QuotaWindow(minutes: 300, remaining: 12, resetsAt: nil)])
+        let app = AppDelegate(
+            resetStore: UsageResets(file: URL(fileURLWithPath: suite + ".reset")),
+            defaults: defaults, monitorNetwork: false, quotaNow: { now },
+            readCodex: { _ in codex }, readClaude: { claude }, readClaudeConnectionStatus: { (.notConfigured, false) })
+        app.networkChanged(available: false)
+        precondition(app.makePanel().offline && app.makePanel().summaries.allSatisfy { $0.savedLimits.isEmpty })
+        app.networkChanged(available: true)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        while app.makePanel().summaries.contains(where: { $0.display.refreshing }) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let panel = app.makePanel()
+        precondition(!panel.offline && panel.previewReadings.map(\.menuBarTitle) == ["65%", "12%"])
+        precondition(ToolStatus(summary: panel.summaries[0], offline: false, legacy: false).label == "Connected")
+        precondition(ToolStatus(summary: nil, offline: false, legacy: false).label == "Disabled")
+        precondition(ToolStatus(summary: panel.summaries[1], offline: false, legacy: true).label == "Status line")
+        panel.selectMenuBarLimits?(.both, .codex)
+        panel.setCompactLimits?(true)
+        precondition(app.makePanel().previewReadings.map(\.menuBarTitle) == ["5:65 7:80", "12"])
+        panel.selectLayout(.percentage)
+        panel.selectPercentageMode(.used)
+        precondition(app.makePanel().previewReadings.map(\.menuBarTitle) == ["88"])
+        precondition(MenuBarBadges.font(small: true).pointSize == MenuBarBadges.font(small: false).pointSize - 2)
+        app.networkChanged(available: false)
+        let offline = app.makePanel()
+        precondition(offline.offline && offline.previewReadings.allSatisfy { !$0.hasCurrentPercentage })
+        precondition(
+            offline.summaries[0].savedLimits == ["Saved 5-hour limit · 35% used", "Saved weekly limit · 20% used"])
+        precondition(offline.summaries[1].savedLimits == ["Saved 5-hour limit · 88% used"])
+        precondition(offline.summaries[1].lastReport == offline.display.reportTime(claude.fetchedAt))
+        precondition(ToolStatus(summary: offline.summaries[0], offline: true, legacy: false).label == "Offline")
+        let expired = Dashboard.Summary(
+            display: QuotaDisplay(reading: codex, now: now + 7200, failed: true, refreshing: false),
+            failure: nil, missingCLI: false, tokens: nil, countingTokens: false)
+        precondition(expired.savedLimits == ["Saved weekly limit · 80% left"])
+        let restricted = Dashboard.Summary(
+            display: QuotaDisplay(
+                reading: codex, now: now, failed: true, refreshing: false, restrictionUnconfirmed: true),
+            failure: nil, missingCLI: false, tokens: nil, countingTokens: false)
+        precondition(restricted.savedLimits.isEmpty)
+        print(
+            "Preview matched both badge modes. Offline limits retained per-provider dates and omitted expired or restricted amounts."
+        )
+    }
+
     static func checkCLIChoiceOrdering() async throws {
         let suite = testPreferencesDomain()
         let defaults = UserDefaults(suiteName: suite)!
@@ -129,6 +193,7 @@ struct QuotaLogicChecks {
         automaticGate.signal()
         await beforeAutomatic.value
         precondition(!ProviderExecutable.hasSelection("codex", defaults: defaults))
+        precondition(ProviderExecutable.configuration("codex", defaults: defaults) == .automatic)
 
         let replaceGate = DispatchSemaphore(value: 0)
         let beforeReplace = delayedChoice(replaceGate)
@@ -145,6 +210,16 @@ struct QuotaLogicChecks {
         await independent.value
         precondition(ProviderExecutable.selected("codex", defaults: defaults) == first)
         precondition(ProviderExecutable.selected("claude", defaults: defaults) == second)
+        precondition(app.makePanel().toolSelections.isEmpty)
+        app.makePanel().selectPage(.settings)
+        app.makePanel().selectSettingsTab?(.more)
+        var tools = app.makePanel()
+        precondition(
+            tools.toolSelections == [.codex: .selected(path: first.path), .claude: .selected(path: second.path)])
+        tools.discardHiddenSettingsData()
+        precondition(tools.toolSelections.isEmpty && tools.summaries.isEmpty && !tools.isPresented)
+        app.makePanel().selectSettingsTab?(.menuBar)
+        precondition(app.makePanel().toolSelections.isEmpty)
         defaults.set("codex", forKey: "providerSelection")
         let now = Date()
         let retry = AppDelegate(
@@ -175,6 +250,7 @@ struct QuotaLogicChecks {
         app.networkChanged(available: true)
         let attempts: [(error: QuotaError, delay: TimeInterval)] = [
             (.timedOut, 5), (.transportFailed, 15), (.signInRequired, QuotaDisplay.refreshInterval),
+            (.subscriptionRequired(.apiKey), QuotaDisplay.refreshInterval),
             (.codexNotFound, QuotaDisplay.refreshInterval), (.timedOut, 5), (.transportFailed, 15),
         ]
         for (index, attempt) in attempts.enumerated() {
@@ -187,6 +263,17 @@ struct QuotaLogicChecks {
                 try await Task.sleep(for: .milliseconds(5))
             }
             let next = now.addingTimeInterval(attempt.delay)
+            let status = ToolStatus(summary: app.makePanel().summaries.first, offline: false, legacy: false)
+            precondition(app.makePanel().summaries.first?.completedToolChecks == UInt64(index + 1))
+            if attempt.error == .signInRequired {
+                precondition(status.label == "Sign-in needed" && status.guidance == attempt.error.errorDescription)
+            } else if attempt.error == .subscriptionRequired(.apiKey) {
+                precondition(status.label == "Switch account" && status.guidance == attempt.error.errorDescription)
+            } else if attempt.error == .codexNotFound {
+                precondition(status.label == "Setup needed")
+            } else {
+                precondition(status.label == "Check failed")
+            }
             precondition(app.nextRefreshDate == next, "Unexpected retry deadline after \(attempt.error)")
             now = next
         }
@@ -530,7 +617,9 @@ struct QuotaLogicChecks {
         for (profile, amount) in [(first, 23), (second, 75), (first, 23)] {
             try files.createSymbolicLink(at: alias, withDestinationURL: profile)
             let report = try ClaudeQuotaSource.read(file: ClaudeQuotaSource.cacheFile(for: alias))
-            let totals = try await reader.totals(for: .claude, now: now, claudeProfile: alias)
+            let (result, observed) = await reader.claudeTotals(now: now, profile: alias)
+            let totals = try result.get()
+            precondition(observed.identity?.directory.path == ClaudeProfile.canonicalPath(profile))
             precondition(
                 report?.windows.first?.used == Double(amount) && totals.allTime == Int64(amount) && !totals.partial)
             precondition(files.fileExists(atPath: ClaudeTokenHistory.cacheFile(for: profile)!.path))
@@ -593,6 +682,183 @@ struct QuotaLogicChecks {
         precondition(retry.summaries.first?.dailyUsage(mode: .tokens) == "Counting…")
         try await waitForProfile(75)
         print("Switching Claude profiles cleared prior totals and controls and loaded the selected history.")
+    }
+
+    static func checkClaudeProfileLinkRetarget() async throws {
+        let suite = testPreferencesDomain()
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let files = FileManager.default
+        let root = URL(fileURLWithPath: suite + "-profile-retarget", isDirectory: true)
+        let first = root.appendingPathComponent("first")
+        let second = root.appendingPathComponent("second")
+        let active = root.appendingPathComponent("active")
+        let replacement = root.appendingPathComponent("replacement")
+        defer { try? files.removeItem(at: root) }
+        for (directory, tokens) in [(first, 23), (second, 75)] {
+            let projects = directory.appendingPathComponent("projects")
+            try files.createDirectory(at: projects, withIntermediateDirectories: true)
+            let transcript =
+                #"{"type":"assistant","timestamp":"2026-11-18T12:00:00Z","message":{"id":"fixture","model":"test","stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":\#(tokens)}}}"#
+            try (transcript + "\n").write(
+                to: projects.appendingPathComponent("session.jsonl"), atomically: true, encoding: .utf8)
+        }
+        func retarget(_ destination: URL) throws {
+            try files.createSymbolicLink(at: replacement, withDestinationURL: destination)
+            precondition(rename(replacement.path, active.path) == 0)
+        }
+        try retarget(first)
+        defaults.set("claude", forKey: "providerSelection")
+        ClaudeProfile.select(active, defaults: defaults)
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let app = AppDelegate(
+            resetStore: UsageResets(file: root.appendingPathComponent("pending")), defaults: defaults,
+            monitorNetwork: false,
+            readClaude: {
+                reads.withLock { $0 += 1 }
+                let remaining = ClaudeProfile.canonicalPath(active) == ClaudeProfile.canonicalPath(first) ? 23 : 75
+                return QuotaReading(
+                    fetchedAt: Date(), windows: [.init(minutes: 300, remaining: Double(remaining), resetsAt: nil)])
+            }, readClaudeConnectionStatus: { (.notConfigured, false) })
+        func wait(for condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+            while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            precondition(condition(), "Claude did not finish reading the retargeted profile")
+        }
+
+        app.networkChanged(available: false)
+        app.makePanel().refresh()
+        try await wait { app.tokenTotals?.allTime == 23 }
+        app.networkChanged(available: true)
+        try await wait { app.display.menuBarTitle == "23%" }
+        app.networkChanged(available: false)
+        precondition(app.makePanel().summaries.first?.savedLimits.count == 1)
+        try retarget(second)
+        app.makePanel().refresh()
+        try await wait { app.tokenTotals?.allTime == 75 }
+        precondition(app.makePanel().summaries.first?.savedLimits.isEmpty == true)
+        precondition(app.display.reading == nil && reads.withLock { $0 } == 1)
+
+        app.networkChanged(available: true)
+        try await wait { app.display.menuBarTitle == "75%" }
+        precondition(app.tokenTotals?.allTime == 75)
+        // Reconnecting checks quota before starting a new local history read.
+        app.networkChanged(available: false)
+        try retarget(first)
+        app.networkChanged(available: true)
+        try await wait {
+            if app.display.menuBarTitle == "23%" {
+                precondition(
+                    app.tokenTotals?.allTime != 75, "A new limit was paired with the previous profile’s totals")
+                return app.tokenTotals?.allTime == 23
+            }
+            return false
+        }
+        print("Retargeting a Claude profile discarded limits and local history from the previous profile.")
+    }
+
+    static func checkClaudeProfileIdentityLoss() async throws {
+        let suite = testPreferencesDomain()
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let files = FileManager.default
+        let root = URL(fileURLWithPath: suite + "-profile-identity", isDirectory: true)
+        let profile = root.appendingPathComponent("profile")
+        let active = root.appendingPathComponent("active")
+        let replacement = root.appendingPathComponent("replacement")
+        let projects = profile.appendingPathComponent("projects")
+        let oldProfile = root.appendingPathComponent("old-profile")
+        defer { try? files.removeItem(at: root) }
+        func writeHistory(_ tokens: Int) throws {
+            try files.createDirectory(at: projects, withIntermediateDirectories: true)
+            let transcript =
+                #"{"type":"assistant","timestamp":"2026-11-18T12:00:00Z","message":{"id":"fixture","model":"test","stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":\#(tokens)}}}"#
+            try (transcript + "\n").write(
+                to: projects.appendingPathComponent("session.jsonl"), atomically: true, encoding: .utf8)
+        }
+        func retarget(_ destination: URL) throws {
+            try files.createSymbolicLink(at: replacement, withDestinationURL: destination)
+            precondition(rename(replacement.path, active.path) == 0)
+        }
+        try writeHistory(25)
+        try retarget(profile)
+        defaults.set("claude", forKey: "providerSelection")
+        ClaudeProfile.select(active, defaults: defaults)
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let connectionStarts = OSAllocatedUnfairLock(initialState: 0)
+        let releaseConnection = DispatchSemaphore(value: 0)
+        let app = AppDelegate(
+            resetStore: UsageResets(file: root.appendingPathComponent("pending")), defaults: defaults,
+            monitorNetwork: false,
+            readClaude: {
+                let count = reads.withLock {
+                    $0 += 1
+                    return $0
+                }
+                return QuotaReading(
+                    fetchedAt: Date(), windows: [.init(minutes: 300, remaining: count == 1 ? 25 : 64, resetsAt: nil)])
+            }, readClaudeConnectionStatus: { (.configured, true) },
+            performClaudeConnectionChange: { _ in
+                connectionStarts.withLock { $0 += 1 }
+                precondition(releaseConnection.wait(timeout: .now() + 5) == .success)
+                throw CocoaError(.fileWriteNoPermission)
+            })
+        func wait(for condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+            while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            precondition(condition(), "Claude did not finish reading the profile identity fixture")
+        }
+
+        app.networkChanged(available: false)
+        app.makePanel().refresh()
+        try await wait { app.tokenTotals?.allTime == 25 }
+        app.networkChanged(available: true)
+        try await wait { app.display.menuBarTitle == "25%" && app.makePanel().canDisconnectClaude }
+        app.networkChanged(available: false)
+        precondition(app.makePanel().summaries.first?.savedLimits.count == 1)
+
+        // Failed history parsing in a valid profile must leave its saved quota usable.
+        try files.removeItem(at: projects)
+        try "{invalid".write(
+            to: profile.appendingPathComponent("stats-cache.json"), atomically: true, encoding: .utf8)
+        app.makePanel().refresh()
+        try await wait { app.makePanel().tokenFailure != nil && !app.makePanel().countingTokens }
+        precondition(app.tokenTotals == nil && app.makePanel().summaries.first?.savedLimits.count == 1)
+        precondition(app.makePanel().canDisconnectClaude)
+
+        app.makePanel().connectClaude()
+        try await wait { connectionStarts.withLock { $0 } == 1 }
+        try files.moveItem(at: profile, to: oldProfile)
+        try writeHistory(64)
+        precondition(ClaudeProfile.canonicalPath(active) == ClaudeProfile.canonicalPath(profile))
+        app.makePanel().refresh()
+        try await wait { app.tokenTotals?.allTime == 64 }
+        precondition(app.makePanel().summaries.first?.savedLimits.isEmpty == true)
+        precondition(app.display.reading == nil && reads.withLock { $0 } == 1)
+        releaseConnection.signal()
+        try await wait { !app.makePanel().connectingClaude && app.makePanel().canDisconnectClaude }
+        precondition(app.makePanel().claudeSetupError == nil)
+
+        app.networkChanged(available: true)
+        try await wait { app.display.menuBarTitle == "64%" && app.makePanel().canDisconnectClaude }
+        app.networkChanged(available: false)
+        app.makePanel().connectClaude()
+        try await wait { connectionStarts.withLock { $0 } == 2 }
+        try retarget(active)
+        app.makePanel().refresh()
+        try await wait { app.makePanel().tokenFailure != nil && !app.makePanel().countingTokens }
+        precondition(app.makePanel().summaries.first?.savedLimits.isEmpty == true)
+        precondition(app.display.reading == nil && app.tokenTotals == nil && !app.makePanel().canDisconnectClaude)
+        precondition(reads.withLock { $0 } == 2)
+        releaseConnection.signal()
+        try await wait { !app.makePanel().connectingClaude }
+        precondition(app.makePanel().claudeSetupError == nil)
+        try retarget(profile)
+        app.makePanel().refresh()
+        try await wait { app.tokenTotals?.allTime == 64 && app.makePanel().canDisconnectClaude }
+        precondition(app.makePanel().tokenFailure == nil && app.display.reading == nil)
+        precondition(reads.withLock { $0 } == 2)
+        print("Replacing or losing access to a Claude profile cleared quota and recovered local history offline.")
     }
 
     static func checkClaudeProfileLinkChangedDuringRefresh() async throws {

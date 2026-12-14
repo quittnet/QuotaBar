@@ -27,6 +27,10 @@ struct HelpView: View {
                 "The menu bar shows each provider’s 5-hour limit when available. Otherwise it shows the limit with the least remaining. Choose \(MenuBarLimits.both.title) in Settings to show the other windows alongside the 5-hour limit. Three dots mean QuotaBar is checking. A dash means it has no current reading."
             )
             entry(
+                "Pace forecast",
+                "The solid bar shows your current percentage. The tick estimates where it will be at reset if your pace holds. You can turn off Pace Forecast in Settings."
+            )
+            entry(
                 "Providers and tokens",
                 "In Settings, choose Daily usage to show today’s tokens, estimated spend, or both. Expand Details for local history and reset controls."
             )

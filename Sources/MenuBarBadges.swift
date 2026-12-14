@@ -3,6 +3,18 @@ import AppKit
 /// Keeps both readings together and lets macOS tint the layout with logos.
 struct MenuBarBadges {
     static let loadingDots = "···"
+    static func font(small: Bool) -> NSFont {
+        NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize - (small ? 2 : 0), weight: .regular)
+    }
+
+    static func title(_ value: QuotaDisplay, showMode: Bool = false) -> String {
+        if showMode && value.hasCurrentPercentage {
+            return value.menuBarTitle + (value.percentageMode == .remaining ? " left" : " used")
+        }
+        return value.refreshing && !value.hasCurrentPercentage && value.restrictionMessage == nil
+            ? loadingDots : value.menuBarTitle
+    }
+
     let loadingPhase: Int?
     struct Style: Equatable {
         let codex: String

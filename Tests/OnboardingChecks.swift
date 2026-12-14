@@ -144,6 +144,14 @@ struct OnboardingChecks {
                     let expectedY = max(limits.minY, buttonRect.minY - opened.height)
                     precondition(opened.origin != previousFrame.origin)
                     precondition(abs(opened.minX - expectedX) < 1 && abs(opened.minY - expectedY) < 1)
+                    let pasteboard = NSPasteboard.withUniqueName()
+                    let copied = controller.copyExpandedUsage(to: pasteboard)
+                    let png = pasteboard.data(forType: .png)
+                    pasteboard.releaseGlobally()
+                    precondition(copied && png.flatMap(NSBitmapImageRep.init(data:)) != nil)
+                    precondition(controller.dropdown.isVisible && controller.dashboard.rootView.detailsExpanded)
+                    precondition(controller.dropdown.frame.height >= opened.height)
+                    print("Details and Copy worked while the status item was temporarily detached.")
                     detachOnRefresh = false
                     anchorWindow.screenDetached = false
                     controller.handleClick(on: testButton, at: nil)

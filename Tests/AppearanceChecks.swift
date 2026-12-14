@@ -80,6 +80,179 @@ enum AppearanceChecks {
         }
         print("Arrow keys moved focus in both Details rows. Space selected the focused option in Glass and Classic.")
         print("Pointer clicks changed both Details rows without leaving keyboard focus on the clicked choice.")
+        try checkCompactScreen()
+        checkOfflineExpiry()
+    }
+
+    private static func checkOfflineExpiry() {
+        let suite = testPreferencesDomain()
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("codex", forKey: "providerSelection")
+        let controller = AppDelegate(
+            resetStore: UsageResets(file: URL(fileURLWithPath: suite + ".reset")),
+            defaults: defaults, monitorNetwork: false,
+            readCodex: { _ in
+                let now = Date()
+                return QuotaReading(
+                    fetchedAt: now,
+                    windows: [
+                        QuotaWindow(minutes: 300, remaining: 65, resetsAt: now + 1.5),
+                        QuotaWindow(minutes: 10080, remaining: 80, resetsAt: now + 2.5),
+                    ])
+            })
+        controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        defer {
+            controller.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+            NSStatusBar.system.removeStatusItem(controller.item)
+        }
+        let deadline = Date().addingTimeInterval(6)
+        while controller.display.refreshing && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        controller.dropdown.alphaValue = 0
+        controller.networkChanged(available: false)
+        controller.handleClick(on: controller.item.button!, at: nil)
+        func saved() -> [String] { controller.dashboard.rootView.summaries[0].savedLimits }
+        precondition(saved().count == 2 && controller.nextRefreshDate == nil)
+        for count in [1, 0] {
+            while saved().count > count && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+            precondition(saved().count == count && controller.nextRefreshDate == nil)
+            precondition(controller.dashboard.rootView.summaries[0].completedToolChecks == 1)
+        }
+        print("An open offline dropdown retired both saved windows at reset without polling.")
+    }
+
+    private static func checkCompactScreen() throws {
+        let suite = testPreferencesDomain()
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("both", forKey: "providerSelection")
+        defaults.set("both", forKey: "menuBarLayout")
+        defaults.set("codex", forKey: "selectedProvider")
+        let now = Date()
+        let reading = QuotaReading(
+            fetchedAt: now,
+            windows: [
+                QuotaWindow(minutes: 300, remaining: 65, resetsAt: now + 7200),
+                QuotaWindow(minutes: 10080, remaining: 80, resetsAt: now + 300_000),
+            ])
+        let controller = AppDelegate(
+            resetStore: UsageResets(file: URL(fileURLWithPath: suite + ".reset")), defaults: defaults,
+            monitorNetwork: false, readCodex: { _ in reading }, readClaude: { reading },
+            readClaudeConnectionStatus: { (.notConfigured, false) })
+        controller.networkChanged(available: false)
+        controller.networkChanged(available: true)
+        let deadline = Date().addingTimeInterval(5)
+        while controller.makePanel().summaries.contains(where: { $0.display.refreshing }) && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(controller.makePanel().summaries.filter { $0.display.hasCurrentPercentage }.count == 2)
+        let item = NSStatusBar.system.statusItem(withLength: 1)
+        defer { NSStatusBar.system.removeStatusItem(item) }
+        let host = NSHostingController(rootView: controller.makePanel())
+        host.sizingOptions = []
+        let panel = DropdownPanel(dashboard: host, maximumHeight: 310)
+        panel.alphaValue = 0
+        panel.animationBehavior = .none
+        panel.show(under: item.button!)
+        defer { panel.dismiss() }
+        let content = panel.contentView!
+        func present() {
+            panel.presentPage(controller.makePanel())
+            panel.fitToDashboard()
+            settle(content)
+        }
+        func elements(_ id: String) -> [AnyObject] {
+            var matches: [AnyObject] = []
+            func visit(_ node: AnyObject) {
+                if node.accessibilityIdentifier?() == id { matches.append(node) }
+                for child in node.accessibilityChildren?() ?? [] { visit(child as AnyObject) }
+            }
+            visit(panel)
+            return matches
+        }
+        present()
+        guard let viewport = host.view.enclosingScrollView, let body = viewport.documentView,
+            let footer = content.subviews.compactMap({ $0 as? NSHostingView<AnyView> }).first,
+            let disclosure = elements("details-disclosure").first as? NSButton
+        else { preconditionFailure("Missing scroll view, footer or disclosure.") }
+        precondition(viewport.hasVerticalScroller && viewport.documentVisibleRect.minY == 0)
+        precondition(elements("pace-forecast").count == 4)
+        precondition(host.rootView.contentScale == 1 && body.frame.height > 310 && panel.frame.height == 310)
+        precondition(panel.makeFirstResponder(disclosure) && disclosure.accessibilityPerformPress())
+        present()
+        precondition(disclosure.isAccessibilityExpanded() && panel.firstResponder === disclosure)
+        precondition(disclosure.superview === body && viewport.documentVisibleRect.intersects(disclosure.frame))
+        let bottom = viewport.documentVisibleRect.minY
+        let pinned = footer.frame
+        precondition(bottom > 0 && pinned.maxY == viewport.frame.minY)
+        present()
+        precondition(viewport.documentVisibleRect.minY == bottom)
+        precondition(panel.isVisible && host.rootView.isPresented, "Dismissed before checking short-screen export.")
+        guard let data = panel.expandedUsagePNG(), let bitmap = NSBitmapImageRep(data: data) else {
+            preconditionFailure("Copy failed on a short screen.")
+        }
+        let fullHeight = (body.frame.height + pinned.height) * panel.backingScaleFactor
+        precondition(
+            bitmap.pixelsHigh == Int(fullHeight) && CGFloat(bitmap.pixelsHigh) > 310 * panel.backingScaleFactor)
+        precondition(panel.firstResponder === disclosure && viewport.documentVisibleRect.minY == bottom)
+        func key(_ string: String, _ code: UInt16) {
+            let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .function,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                characters: string, charactersIgnoringModifiers: string, isARepeat: false, keyCode: code)!
+            NSApp.sendEvent(event)
+            settle(content)
+        }
+        key("\u{f729}", 115)
+        precondition(
+            viewport.documentVisibleRect.minY == 0 && !viewport.documentVisibleRect.intersects(disclosure.frame))
+        key("\u{f72d}", 121)
+        precondition(viewport.documentVisibleRect.minY > 0 && footer.frame == pinned)
+        key("\u{f72b}", 119)
+        precondition(viewport.documentVisibleRect.maxY == body.bounds.height && footer.frame == pinned)
+        key("\u{f72c}", 116)
+        precondition(viewport.documentVisibleRect.maxY < body.bounds.height)
+
+        controller.networkChanged(available: false)
+        present()
+        precondition(elements("offline-status").count == 1 && elements("pace-forecast").isEmpty)
+        controller.makePanel().selectPage(.settings)
+        controller.makePanel().selectSettingsTab?(.menuBar)
+        present()
+        precondition(elements("menu-bar-preview").count == 1 && viewport.documentVisibleRect.minY == 0)
+        let tool = URL(fileURLWithPath: suite + "-" + String(repeating: "example-", count: 12) + "codex")
+        try Data("#!/bin/sh\nexit 1\n".utf8).write(to: tool)
+        defer { try? FileManager.default.removeItem(at: tool) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+        try ProviderExecutable.choose(tool, name: "codex", defaults: defaults)
+        controller.makePanel().selectSettingsTab?(.more)
+        present()
+        precondition(elements("menu-bar-preview").isEmpty && elements("tool-path-codex").count == 1)
+        precondition(elements("tool-path-claude").count == 1)
+        precondition(elements("tool-location-codex").isEmpty)
+        let initialHeight = body.frame.height
+        precondition(elements("tool-path-codex").first?.accessibilityPerformPress?() == true)
+        settle(content)
+        settle(content)
+        precondition(elements("tool-location-codex").count == 1)
+        precondition(
+            body.frame.height > initialHeight && panel.frame.width == 288, "The path must wrap and resize Settings.")
+        let location = elements("tool-location-codex")[0]
+        let readValue: (() -> Any?)? = location.accessibilityValue
+        precondition(readValue?() as? String == tool.path || location.accessibilityLabel?() == tool.path)
+        controller.makePanel().selectPage(.help)
+        present()
+        precondition(viewport.hasVerticalScroller && host.rootView.contentScale == 1)
+        precondition(elements("tool-path-codex").isEmpty)
+        controller.makePanel().selectPage(.settings)
+        present()
+        precondition(
+            elements("tool-location-codex").isEmpty, "A new Settings visit must hide the previously revealed path.")
+        print("Short screen retained text size, focus, fixed footer, keyboard scrolling and full-height PNG export.")
     }
 
     private static func checkRows(

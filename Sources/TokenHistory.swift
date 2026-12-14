@@ -536,7 +536,7 @@ final class TokenHistory {
         switch line {
         case .complete(let data):
             accept(data, into: &file)
-        case .oversized(let prefix):
+        case .oversized(let prefix, _):
             // Codex normally writes its outer discriminator ahead of the payload. Large tool
             // output and image records can safely be skipped once that header is established.
             struct Header: Decodable { let type: String }
@@ -603,6 +603,7 @@ final class TokenHistory {
                         date: date(row.timestamp), turn: response.turnID ?? file.turn,
                         total: response.usage.totalTokens, counter: nil, response: response.responseID,
                         owner: response.threadID, checkpoint: checkpoint,
+                        explicitCheckpointTurn: checkpoint && response.turnID != nil ? true : nil,
                         usd: checkpoint || !sameThread ? nil : response.usage.cost(model: model),
                         copiedUSD: directModel.flatMap { response.usage.cost(model: $0) }
                     ))
@@ -654,7 +655,7 @@ final class TokenHistory {
         var nextSample: Date?
         var partial = incomplete
         var responses: [ResponseKey: Contribution] = [:]
-        var checkpoints: [ResponseKey: UsageEvent] = [:]
+        var checkpoints: [ResponseKey: Checkpoint] = [:]
         var hasRetainedUsage = false
         var snapshots: [SnapshotKey: Contribution] = [:]
         var identifiedSnapshots: Set<SnapshotKey> = []
@@ -677,11 +678,20 @@ final class TokenHistory {
                     guard !future else { continue }
                     let key = ResponseKey(thread: owner, response: response)
                     if event.checkpoint == true {
-                        if let previous = checkpoints[key], previous.total != event.total {
+                        if let previousTotal = checkpoints[key]?.total {
+                            if previousTotal == event.total {
+                                // Copies can appear under different surrounding turns. Keep every
+                                // possible overlap for the retained count while matching the ID once.
+                                checkpoints[key]?.include(
+                                    turn: event.turn, explicit: event.explicitCheckpointTurn == true)
+                                continue
+                            }
                             partial = true
-                            if previous.total < event.total { continue }
+                            if previousTotal < event.total { continue }
                         }
-                        checkpoints[key] = event
+                        var checkpoint = Checkpoint(total: event.total)
+                        checkpoint.include(turn: event.turn, explicit: event.explicitCheckpointTurn == true)
+                        checkpoints[key] = checkpoint
                         continue
                     }
                     let original = file.metadata.map { $0.id == owner } ?? true
@@ -848,7 +858,7 @@ final class TokenHistory {
                 // A compaction dates the checkpoint, not the original response. One dated counter
                 // can explain at most one distinct response ID, and only its retained token amount.
                 partial = true
-                let scope = CheckpointScope(thread: key.thread, turn: checkpoint.turn)
+                let scope = CheckpointScope(thread: key.thread, turns: checkpoint.turns.sorted())
                 let overlap = buckets[checkpoint.total]?.reserve(for: scope, snapshots: &snapshots) ?? 0
                 if checkpoint.total == 0 || checkpoint.total > overlap {
                     responses[key] = Contribution(tokens: checkpoint.total - overlap, date: nil, original: false)
@@ -925,12 +935,15 @@ private struct HistoryFile: Codable {
                     && (parserRevision == 2 || $0.checkpoint == true
                         || (metadata != nil && $0.owner == metadata?.id))
             }
-        return (current || reusable) && priceRevision == TokenPricing.revision && fingerprint.size >= 0
+        // Build 49 recorded a single turn for each checkpoint without its provenance. All
+        // other revision-3 events remain reusable, including archives with no checkpoints.
+        let compatible = (parserRevision == 3 || reusable) && !events.contains { $0.checkpoint == true }
+        return (current || compatible) && priceRevision == TokenPricing.revision && fingerprint.size >= 0
             && (path.hasSuffix(".jsonl.zst") || offset <= UInt64(fingerprint.size))
             && events.allSatisfy { $0.total >= 0 && ($0.counter?.last ?? 0) >= 0 }
     }
 
-    static let currentParserRevision = 3
+    static let currentParserRevision = 4
     var parserRevision: Int? = currentParserRevision
     // Older checkpoints store only counts. Missing or obsolete prices require replaying the source.
     var priceRevision: Int? = TokenPricing.revision
@@ -1018,7 +1031,8 @@ enum TokenLogSnapshotError: Error {
 // Sample a fixed length so an active writer cannot indefinitely extend this refresh.
 func readTokenLogSnapshot(
     _ stream: FileHandle, at url: URL, opened: stat, from offset: UInt64, prefix initial: TokenLogPrefix,
-    didReadBytes: ((Int) -> Void)?, continuingOversizedLine: Bool = false,
+    didReadBytes: ((Int) -> Void)?, continuingOversizedLine: OversizedJSONRow? = nil,
+    saveUnfinishedRow: ((Bool?) -> Void)? = nil,
     observe: ((Data, UInt64) -> Void)? = nil, verifyCachedPrefix: (() throws -> Bool)? = nil,
     accept: (TokenLogLine) throws -> Void
 ) throws -> (offset: UInt64, anchor: Data) {
@@ -1042,7 +1056,7 @@ func readTokenLogSnapshot(
                 committedPrefix = prefix
             }
             prefix.update(bytes[boundary...])
-        }, continuingOversizedLine: continuingOversizedLine, accept: accept)
+        }, continuingOversizedLine: continuingOversizedLine, saveUnfinishedRow: saveUnfinishedRow, accept: accept)
     let end = offset + committed
     let anchor = committedPrefix.digest
     var current = stat()
@@ -1082,16 +1096,69 @@ func readTokenLogSnapshot(
 // Consume only newline-committed records. A trailing fragment is re-read after the writer appends.
 enum TokenLogLine {
     static let maximumSize = 16 * 1024 * 1024
+    static let oversizedPrefixSize = 1024
     case complete(Data)
-    case oversized(prefix: Data)
+    case oversized(prefix: Data, compactJSON: Data?)
+}
+
+// Retain enough bytes to validate a large object containing a plain string, including the
+// complete syntax after that string. No transcript content from these windows is cached.
+struct OversizedJSONRow {
+    static let edgeSize = TokenLogLine.oversizedPrefixSize / 2
+    var head = Data()
+    var tail = Data()
+    var plainMiddle = true
+
+    mutating func append(_ bytes: Data) {
+        guard plainMiddle, !bytes.isEmpty else { return }
+        let headBytes = min(Self.edgeSize - head.count, bytes.count)
+        head.append(bytes.prefix(headBytes))
+        let rest = bytes.dropFirst(headBytes)
+        let overflow = max(0, tail.count + rest.count - Self.edgeSize)
+        let old = min(overflow, tail.count)
+        let new = overflow - old
+        plainMiddle = Self.isPlain(tail.prefix(old)) && Self.isPlain(rest.prefix(new))
+        if plainMiddle {
+            tail = Data(tail.dropFirst(old))
+            tail.append(rest.dropFirst(new))
+        }
+    }
+
+    private static func isPlain(_ data: Data) -> Bool {
+        data.withUnsafeBytes { raw in
+            for byte in raw where byte < 0x20 || byte > 0x7e || byte == 0x22 || byte == 0x5c { return false }
+            return true
+        }
+    }
+
+    var compactJSON: Data? {
+        // '#' can occur in a JSON value only inside a string. A successful complete decode
+        // therefore proves replacing plain, unescaped bytes here preserves its structure.
+        plainMiddle ? head + Data([0x23]) + tail : nil
+    }
 }
 
 func readTokenLogLines(
-    read: () throws -> Data, observeChunk: ((Data, Data.Index) -> Void)? = nil, continuingOversizedLine: Bool = false,
+    read: () throws -> Data, observeChunk: ((Data, Data.Index) -> Void)? = nil,
+    continuingOversizedLine: OversizedJSONRow? = nil, saveUnfinishedRow: ((Bool?) -> Void)? = nil,
     accept: (TokenLogLine) throws -> Void
 ) throws -> UInt64 {
-    var alreadyOversized = continuingOversizedLine
-    var pending = Data()
+    var alreadyOversized = continuingOversizedLine != nil
+    var pending = continuingOversizedLine?.head ?? Data()
+    var json = continuingOversizedLine
+    func observeOversized(_ bytes: Data) {
+        if !alreadyOversized {
+            if saveUnfinishedRow != nil {
+                json = OversizedJSONRow()
+                json?.append(pending)
+            }
+            var head = Data(pending.prefix(TokenLogLine.oversizedPrefixSize))
+            head.append(bytes.prefix(TokenLogLine.oversizedPrefixSize - head.count))
+            pending = head
+            alreadyOversized = true
+        }
+        json?.append(bytes)
+    }
     var lineLength = 0
     var committed: UInt64 = 0
     while true {
@@ -1104,7 +1171,11 @@ func readTokenLogLines(
                 let segment = chunk[start..<newline]
                 lineLength += segment.count
                 if alreadyOversized || lineLength > TokenLogLine.maximumSize {
-                    try accept(.oversized(prefix: Data(pending.prefix(1024))))
+                    observeOversized(segment)
+                    try accept(
+                        .oversized(
+                            prefix: Data(pending.prefix(TokenLogLine.oversizedPrefixSize)),
+                            compactJSON: json?.compactJSON))
                 } else if pending.isEmpty {
                     try accept(.complete(segment))
                 } else {
@@ -1115,16 +1186,24 @@ func readTokenLogLines(
                 pending.removeAll(keepingCapacity: true)
                 lineLength = 0
                 alreadyOversized = false
+                json = nil
                 start = newline + 1
             }
             // start is the boundary after the last committed newline, or startIndex if there was none.
             observeChunk?(chunk, start)
             let tail = chunk[start...]
             lineLength += tail.count
-            if !alreadyOversized && lineLength <= TokenLogLine.maximumSize { pending.append(tail) }
+            if alreadyOversized || lineLength > TokenLogLine.maximumSize {
+                observeOversized(tail)
+            } else {
+                pending.append(tail)
+            }
             return false
         }
-        if reachedEnd { return committed }
+        if reachedEnd {
+            saveUnfinishedRow?(json?.plainMiddle)
+            return committed
+        }
     }
 }
 
@@ -1352,6 +1431,7 @@ private struct UsageEvent: Codable {
     let response: String?
     let owner: String?
     var checkpoint: Bool? = nil
+    var explicitCheckpointTurn: Bool? = nil
     var usd: Double? = nil
     var copiedUSD: Double? = nil
 }
@@ -1368,6 +1448,24 @@ private struct ResponseKey: Hashable {
     let response: String
 }
 
+private struct Checkpoint {
+    let total: Int64
+    var turns: Set<String> = []
+    private var hasExplicitTurn = false
+
+    init(total: Int64) { self.total = total }
+
+    mutating func include(turn: String?, explicit: Bool) {
+        guard let turn else { return }
+        // A response's own turn outranks the surrounding turn of a replayed copy.
+        if explicit && !hasExplicitTurn {
+            hasExplicitTurn = true
+            turns.removeAll()
+        }
+        if hasExplicitTurn == explicit { turns.insert(turn) }
+    }
+}
+
 private struct SnapshotKey: Hashable {
     let turnOrThread: String
     let generation: Int
@@ -1377,7 +1475,7 @@ private struct SnapshotKey: Hashable {
 
 private struct CheckpointScope: Hashable {
     let thread: String
-    let turn: String?
+    let turns: [String]
 
     enum Domain: Hashable {
         case anonymous
@@ -1386,9 +1484,7 @@ private struct CheckpointScope: Hashable {
     }
 
     var domains: [Domain] {
-        var result: [Domain] = [.thread(thread), .anonymous]
-        if let turn { result.append(.turn(turn)) }
-        return result
+        [.thread(thread), .anonymous] + turns.map(Domain.turn)
     }
 }
 

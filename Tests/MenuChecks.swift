@@ -374,6 +374,7 @@ enum MenuChecks {
                         let summary = view.summaries.first(where: { $0.display.provider == expected })
                     else { return }
                     precondition(view.display.windows == summary.display.windows && view.tokens == summary.tokens)
+                    checkContentFits(controller.dashboard, in: controller.dropdown)
                     if useFixtures { precondition(view.canUseReset == (expected == .codex)) }
                     let restored = AppDelegate(defaults: preferences)
                     precondition(restored.detailsExpanded && restored.provider == expected)
@@ -713,8 +714,7 @@ enum MenuChecks {
                     precondition(content.subviews.contains { $0 is NSHostingView<AnyView> && $0.isHidden })
                     checkSettingsPresentation(host, in: dropdown)
                     let settingsViews = descendants(of: content)
-                    precondition(
-                        !settingsViews.contains { $0 is NSScrollView }, "Settings should fit without scrolling.")
+                    checkPageViewport(host, in: dropdown)
                     let originalMode = controller.percentageMode
                     clickPercentageMode(originalMode.toggled, in: settingsViews, panel: dropdown, app: app)
                     step = .checkingSettingsPreference(originalPanel, originalMode)
@@ -735,9 +735,7 @@ enum MenuChecks {
                     precondition(host.rootView.settingsTab == .menuBar, "The Menu Bar tab should be selected.")
                     precondition(dropdown.settingsTabsHaveFocus, "Switching tabs should keep focus on the tabs.")
                     checkSettingsPresentation(host, in: dropdown)
-                    precondition(
-                        !descendants(of: content).contains { $0 is NSScrollView },
-                        "Each Settings tab should fit without scrolling.")
+                    checkPageViewport(host, in: dropdown)
                     clickSettingsTab(.more, in: descendants(of: content), panel: dropdown, app: app)
                     step = .checkingSettingsTab(originalPanel)
                     return
@@ -746,9 +744,7 @@ enum MenuChecks {
                     precondition(host.rootView.settingsTab == .more, "The More tab should be selected.")
                     precondition(dropdown.settingsTabsHaveFocus, "Switching tabs should keep focus on the tabs.")
                     checkSettingsPresentation(host, in: dropdown)
-                    precondition(
-                        !descendants(of: content).contains { $0 is NSScrollView },
-                        "Each Settings tab should fit without scrolling.")
+                    checkPageViewport(host, in: dropdown)
                     // Help sits in the footer of every tab, so this also checks the panel refit to the new tab.
                     clickHelp(in: dropdown, app: app)
                     step = .checkingHelpOpened(originalPanel)
@@ -758,14 +754,7 @@ enum MenuChecks {
                     precondition(!app.windows.contains { $0.title == "QuotaBar Help" && $0.isVisible })
                     precondition(content.subviews.contains { $0 is NSHostingView<AnyView> && $0.isHidden })
                     host.view.layoutSubtreeIfNeeded()
-                    precondition(host.view.enclosingScrollView == nil)
-                    precondition(
-                        !descendants(of: host.view).contains { $0 is NSScrollView },
-                        "Help should fit without scrolling.")
-                    let helpFrame = host.view.convert(host.view.bounds, to: content)
-                    precondition(
-                        helpFrame.minY >= content.bounds.minY - 1 && helpFrame.maxY <= content.bounds.maxY + 1,
-                        "Help should fit inside the dropdown.")
+                    checkPageViewport(host, in: dropdown)
                     clickPageBack(in: dropdown, app: app)
                     step = .checkingHelpBack(originalPanel)
                     return
@@ -1359,7 +1348,12 @@ enum MenuChecks {
                 data.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
                 let bitmap = NSBitmapImageRep(data: data)
             else { preconditionFailure("Copy must put a decodable PNG on the pasteboard.") }
-            let size = content.convertToBacking(content.bounds).size
+            guard let viewport = controller.dashboard.view.enclosingScrollView,
+                let document = viewport.documentView
+            else { preconditionFailure("Expected a usage document.") }
+            var bounds = content.bounds
+            bounds.size.height += document.frame.height - viewport.frame.height
+            let size = content.convertToBacking(bounds).size
             precondition(bitmap.pixelsWide == Int(size.width.rounded()))
             precondition(bitmap.pixelsHigh == Int(size.height.rounded()))
 
@@ -1382,10 +1376,11 @@ enum MenuChecks {
         }
         visit(panel)
 
-        let content = panel.contentView!
-        let screen = panel.convertToScreen(content.convert(content.bounds, to: nil))
+        let viewport = panel.contentView!.subviews.compactMap { $0 as? NSScrollView }.first!
+        let body = viewport.documentView!
+        let screen = panel.convertToScreen(body.convert(body.bounds, to: nil))
         let scaleX = CGFloat(bitmap.pixelsWide) / screen.width
-        let scaleY = CGFloat(bitmap.pixelsHigh) / screen.height
+        let scaleY = scaleX
         func crop(_ frame: NSRect) -> NSBitmapImageRep {
             precondition(!frame.isEmpty && screen.contains(frame), "Missing or clipped snapshot landmark: \(frame)")
             // Accessibility uses a bottom-left screen origin. CGImage cropping starts at the top left.
@@ -1781,7 +1776,22 @@ enum MenuChecks {
         checkContentFits(host, in: dropdown)
     }
 
+    @MainActor private static func checkPageViewport(_ host: NSHostingController<Dashboard>, in panel: NSPanel) {
+        guard let viewport = host.view.enclosingScrollView, let content = panel.contentView,
+            let body = viewport.documentView, let screen = panel.screen
+        else { preconditionFailure("Expected a scrollable page.") }
+        let available = screen.visibleFrame.insetBy(dx: 4, dy: 4).height
+        precondition(viewport.frame == content.bounds && viewport.documentVisibleRect.minY == 0)
+        precondition(host.rootView.contentScale == 1 && abs(body.frame.height - host.view.frame.height) < 1)
+        precondition(abs(viewport.frame.height - min(body.frame.height, available)) <= 1)
+        precondition(viewport.hasVerticalScroller == (body.frame.height > available))
+    }
+
     @MainActor private static func checkContentFits(_ host: NSHostingController<Dashboard>, in dropdown: NSPanel) {
+        // Dismissal suspends countdowns and keeps the last visible frame for reopening.
+        precondition(
+            dropdown.isVisible && host.rootView.isPresented && !host.view.isHiddenOrHasHiddenAncestor,
+            "The dropdown closed before its visible layout could be checked.")
         host.view.layoutSubtreeIfNeeded()
         let contentSize = host.view.bounds.size
         let fittingSize = host.sizeThatFits(in: NSSize(width: contentSize.width, height: .greatestFiniteMagnitude))
@@ -1791,26 +1801,30 @@ enum MenuChecks {
             "Hosting view height \(contentSize.height) differs from fitting height \(fittingSize.height).")
         guard let content = dropdown.contentView,
             let body = host.view.superview,
+            let viewport = host.view.enclosingScrollView,
             let footer = content.subviews.compactMap({ $0 as? NSHostingView<AnyView> }).first
-        else { preconditionFailure("The panel needs a fixed body and footer.") }
-        precondition(body.superview === content && host.view.enclosingScrollView == nil)
+        else { preconditionFailure("The panel needs a scrollable body and a fixed footer.") }
+        precondition(viewport.superview === content && viewport.documentView === body)
+        precondition(host.rootView.contentScale == 1 && abs(body.frame.height - fittingSize.height) <= 1)
+        precondition(viewport.hasVerticalScroller == (body.frame.height > viewport.frame.height))
         precondition(footer.window === dropdown && footer.frame.height > 0)
         precondition(abs(footer.frame.minY) <= 1 && abs(footer.frame.maxX - content.bounds.maxX) <= 1)
         precondition(abs(footer.frame.width - contentSize.width) <= 1)
-        precondition(abs(body.frame.minY - footer.frame.maxY) <= 1)
-        precondition(abs(body.frame.maxY - content.bounds.maxY) <= 1)
+        precondition(abs(viewport.frame.minY - footer.frame.maxY) <= 1)
+        precondition(abs(viewport.frame.maxY - content.bounds.maxY) <= 1)
         guard let screen = dropdown.screen else { preconditionFailure("The dropdown needs a screen.") }
         let availableHeight = screen.visibleFrame.insetBy(dx: 4, dy: 4).height
         precondition(
             abs(dropdown.frame.height - min(ceil(contentSize.height) + footer.frame.height, availableHeight)) <= 1,
             "The panel must fit its body and fixed footer within the screen.")
-        let frame = body.frame
+        let frame = viewport.frame
+        let footerFrame = footer.frame
         let bounds = host.view.bounds
         for delta: Int32 in [40, -40] {
             let wheel = CGEvent(
                 scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0)!
             host.view.scrollWheel(with: NSEvent(cgEvent: wheel)!)
-            precondition(body.frame == frame && host.view.bounds == bounds)
+            precondition(viewport.frame == frame && footer.frame == footerFrame && host.view.bounds == bounds)
         }
 
     }
@@ -1839,7 +1853,10 @@ enum MenuChecks {
             preconditionFailure("The dropdown footer must stay below its fixed body.")
         }
         let footerFrame = footer.frame
-        precondition(expanded.height > compact.height && abs(expanded.maxY - compact.maxY) <= 1)
+        let screenHeight = dropdown.screen!.visibleFrame.insetBy(dx: 4, dy: 4).height
+        precondition(
+            expanded.height > compact.height || (expanded.height == compact.height && compact.height == screenHeight))
+        precondition(abs(expanded.maxY - compact.maxY) <= 1)
         precondition(host.rootView.detailsExpanded)
 
         func disclosureElement() -> NSButton {
@@ -1894,7 +1911,8 @@ enum MenuChecks {
             precondition(disclosure.isAccessibilityExpanded() && host.rootView.detailsExpanded)
             checkContentFits(host, in: dropdown)
             precondition(dropdown.frame.size == expanded.size && footer.frame == footerFrame)
-            precondition(disclosure.frame.minY >= footer.frame.maxY && !disclosure.frame.isEmpty)
+            let frame = disclosure.convert(disclosure.bounds, to: dropdown.contentView)
+            precondition(frame.minY >= footer.frame.maxY && !frame.isEmpty)
             checkPanelAnchor(dropdown, under: button)
             checkTabNavigation()
         }
