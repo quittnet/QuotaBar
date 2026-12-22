@@ -1316,7 +1316,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch result {
             case .success(let reading):
                 state.missingCLI = false
-                state.reading = reading?.keepingAccountUsage(from: state.reading)
+                let previous = state.reading
+                state.reading = reading?.keepingAccountUsage(from: previous)
+                if source == .codex, let previous, state.reading?.hasSameUsageOwner(as: previous) != true {
+                    codexHistoryEnd = nil
+                }
                 state.needsVerification = false
                 state.failure = nil
                 state.consecutiveFailures = 0
@@ -1338,6 +1342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // A verified sign-out or non-subscription session ends the previous subscription account.
                     state.accountIssue = error as? QuotaError
                     state.reading = nil
+                    codexHistoryEnd = nil
                     state.restrictionUnconfirmed = false
                     resets.clearUnverifiedBalanceNotice(for: nil)
                     transientCodexFailure = false

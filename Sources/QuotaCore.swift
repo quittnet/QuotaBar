@@ -23,8 +23,8 @@ struct QuotaReading: Sendable {
     let resetAccountFingerprint: String?
     let resetCountOnlyFingerprint: String?
     var accountUsage: CodexAccountUsage?
-    /// The user behind a report kept from an earlier reading.
-    private var keptUsageUser: String?
+    /// The signed-in user at this reading. Unlike the reset identity, it is requested on every refresh.
+    var usageUserFingerprint: String?
 
     init(
         fetchedAt: Date,
@@ -42,19 +42,20 @@ struct QuotaReading: Sendable {
         self.resetCountOnlyFingerprint = resetCountOnlyFingerprint
     }
 
-    /// The token report is optional and can time out. Keep the last one for the same account, so the history
+    /// The token report is optional and can time out. Keep the last one for the same user, so the history
     /// doesn't drop to this Mac's smaller totals until the next refresh.
     func keepingAccountUsage(from previous: QuotaReading?) -> QuotaReading {
-        guard accountUsage == nil, let previous, let account = resetAccountFingerprint,
-            account == previous.resetAccountFingerprint
+        // Two people can share a workspace. Without a confirmed user on both readings, the report may be someone else's.
+        guard accountUsage == nil, let previous, resetAccountFingerprint != nil, usageUserFingerprint != nil,
+            hasSameUsageOwner(as: previous)
         else { return self }
-        // Two people can share a workspace. Remember whose report this is, even if one reading has no user.
-        let owner = previous.keptUsageUser ?? previous.resetCountOnlyFingerprint
-        if let user = resetCountOnlyFingerprint, user != owner { return self }
         var reading = self
         reading.accountUsage = previous.accountUsage
-        reading.keptUsageUser = owner
         return reading
+    }
+
+    func hasSameUsageOwner(as other: QuotaReading) -> Bool {
+        resetAccountFingerprint == other.resetAccountFingerprint && usageUserFingerprint == other.usageUserFingerprint
     }
 }
 
@@ -135,16 +136,15 @@ enum QuotaSource: Sendable {
                 let credits = response.quotaResetCredits
                 let mayOfferCountOnly =
                     credits?.canClaim(at: fetchedAt) == true && credits?.preferredCreditID(at: fetchedAt) == nil
-                let countOnlyFingerprint: String?
-                if let workspace = response.resetAccountFingerprint,
-                    includeCountOnlyIdentity || mayOfferCountOnly || response.ordinaryUsageAllowed == false
-                {
-                    countOnlyFingerprint = try? transport.readCountOnlyFingerprint(workspace: workspace)
-                } else {
-                    countOnlyFingerprint = nil
+                // Token history belongs to one user, so confirm who is signed in on every refresh.
+                let user = response.resetAccountFingerprint.flatMap {
+                    try? transport.readCountOnlyFingerprint(workspace: $0)
                 }
+                let needsResetIdentity =
+                    includeCountOnlyIdentity || mayOfferCountOnly || response.ordinaryUsageAllowed == false
                 var reading = try response.reading(
-                    fetchedAt: fetchedAt, resetCountOnlyFingerprint: countOnlyFingerprint)
+                    fetchedAt: fetchedAt, resetCountOnlyFingerprint: needsResetIdentity ? user : nil)
+                reading.usageUserFingerprint = user
                 // Optional on older CLIs. A failed profile lookup must not discard limits or reset information.
                 do {
                     try transport.send(#"{"id":5,"method":"account/usage/read","params":{}}"#)

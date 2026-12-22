@@ -345,7 +345,7 @@ struct Dashboard: View {
             .help(
                 summary.display.accountUsage == nil
                     ? "Usage recorded on this Mac since midnight. Spend is estimated in USD at standard API rates from \(TokenPricing.tableDate)."
-                    : "Tokens show this Mac’s sessions until OpenAI reports today for your whole account. Spend covers this Mac only, estimated in USD at standard API rates from \(TokenPricing.tableDate)."
+                    : "Tokens show this Mac’s sessions until OpenAI reports a larger count for your whole account today. Spend covers this Mac only, estimated in USD at standard API rates from \(TokenPricing.tableDate)."
             )
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(

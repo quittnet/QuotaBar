@@ -44,9 +44,9 @@ struct CodexAccountHistory: View {
             title: title, value: amount(total, format: { $0.formatted(.number) }),
             unit: total.tokens == nil ? nil : total.tokens == 1 ? "token" : "tokens",
             spokenTitle: title + ", through " + end,
-            spokenValue: amount(total, format: HistoryText.tokens), identifier: "account-total-30",
-            help: "All Codex use on your account through \(end), as reported by OpenAI. "
-                + "This Mac’s sessions fill in days OpenAI hasn’t reported yet.",
+            spokenValue: spokenAmount(total), identifier: "account-total-30",
+            help: "All Codex use on your account through \(end), as reported by OpenAI."
+                + (total.estimated ? " " + Self.estimateNote : ""),
             provider: .codex,
             days: period.days.map {
                 HistoryDay(
@@ -104,8 +104,9 @@ struct CodexAccountHistory: View {
                         ?? (period.end == today ? "Last 7 days" : "7 days to " + shortLabel(period.end)),
                     value: amount(week, format: { HistoryText.compact($0) }),
                     spokenLabel: (coverage(week) ?? "7 days") + ", through " + end,
-                    spokenValue: amount(week, format: HistoryText.tokens), identifier: "account-total-7",
-                    help: amount(week, format: HistoryText.tokens) + " through " + end))
+                    spokenValue: spokenAmount(week), identifier: "account-total-7",
+                    help: amount(week, format: HistoryText.tokens) + " through " + end
+                        + (week.estimated ? ". " + Self.estimateNote : "")))
         }
         if let peak = usage.peakDailyTokens {
             let day = usage.peakDate.map { CodexAccountUsage.Day.label(for: $0) }
@@ -158,11 +159,33 @@ struct CodexAccountHistory: View {
         return "\(total.reported) of \(total.days) days"
     }
 
+    private static let estimateNote =
+        "≈ means it includes this Mac’s count for days OpenAI hasn’t fully reported. OpenAI’s days can start at "
+        + "another hour, so some use can count twice until then."
+
     private func amount(_ total: CodexAccountUsage.Total, format: (Int64) -> String) -> String {
-        total.tokens.map(format) ?? (total.reported == 0 ? "No report" : "Out of range")
+        Self.amount(total, partial: localPartial, format: format)
+    }
+
+    private func spokenAmount(_ total: CodexAccountUsage.Total) -> String {
+        Self.spokenAmount(total, partial: localPartial)
+    }
+
+    static func amount(
+        _ total: CodexAccountUsage.Total, partial: Bool, format: (Int64) -> String
+    ) -> String {
+        guard let tokens = total.tokens else { return total.reported == 0 ? "No report" : "Out of range" }
+        return total.estimated ? "≈" + format(tokens) + (partial ? "*" : "") : format(tokens)
+    }
+
+    static func spokenAmount(_ total: CodexAccountUsage.Total, partial: Bool) -> String {
+        guard total.estimated, let tokens = total.tokens else {
+            return amount(total, partial: partial, format: HistoryText.tokens)
+        }
+        return "estimated " + HistoryText.tokens(tokens) + (partial ? ", partial" : "")
     }
 
     private func shortLabel(_ date: Date) -> String {
-        CodexAccountUsage.Day.label(for: date, omittingYearOf: usage.latestDay?.date)
+        CodexAccountUsage.Day.label(for: date, omittingYearOf: today)
     }
 }

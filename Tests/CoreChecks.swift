@@ -505,7 +505,7 @@ enum CoreChecks {
         let noUser = try read("missingUser", expectsUserRead: true)
         let failedUserLookup = try read("userLookupFailed", expectsUserRead: true)
         let noWorkspace = try read("missingAccount", expectsUserRead: false)
-        let detailed = try read("detailed", expectsUserRead: false)
+        let detailed = try read("detailed", expectsUserRead: true)
         let detailedWithPending = try read("detailed", expectsUserRead: true, includeCountOnlyIdentity: true)
         let zeroWithPending = try read("zero", expectsUserRead: true, includeCountOnlyIdentity: true)
         let workspace = countOnly.resetAccountFingerprint!
@@ -517,6 +517,10 @@ enum CoreChecks {
         precondition(failedUserLookup.windows.count == 1 && failedUserLookup.resetCountOnlyFingerprint == nil)
         precondition(noWorkspace.resetCountOnlyFingerprint == nil)
         precondition(detailed.resetAccountFingerprint == workspace && detailed.resetCountOnlyFingerprint == nil)
+        // Every refresh names the user behind the token report, without changing which readings carry a reset identity.
+        precondition([countOnly, detailed, detailedWithPending].allSatisfy { $0.usageUserFingerprint == user })
+        precondition(otherUser.usageUserFingerprint == otherUser.resetCountOnlyFingerprint)
+        precondition([noUser, failedUserLookup, noWorkspace].allSatisfy { $0.usageUserFingerprint == nil })
         precondition(detailedWithPending.resetCountOnlyFingerprint == user)
         precondition(
             zeroWithPending.resetCredits?.availableCount == 0 && zeroWithPending.resetCountOnlyFingerprint == user)

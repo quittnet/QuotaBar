@@ -133,16 +133,9 @@ struct CodexAccountUsage: Decodable, Sendable {
         lifetimeTokens = report.lifetimeTokens
         currentStreakDays = report.currentStreakDays
         longestStreakDays = report.longestStreakDays
-        // A record day can appear on this Mac before OpenAI reports it.
-        var peak = report.peakDailyTokens
-        var date = report.peakDate
-        for day in thisMac.sorted() {
-            guard let current = peak, let count = counts[day], count > current else { continue }
-            peak = count
-            date = day
-        }
-        peakDailyTokens = peak
-        peakDate = date
+        // The record is the account's. This Mac's count can include other accounts, so it never sets the peak.
+        peakDailyTokens = report.peakDailyTokens
+        peakDate = report.peakDate
         periods = Self.periods(counts, thisMac: thisMac)
         self.counts = counts
     }
@@ -180,9 +173,12 @@ struct CodexAccountUsage: Decodable, Sendable {
         let days: Int
         let reported: Int
         let tokens: Int64?
+        /// Includes a day counted on this Mac. OpenAI's days can start at another hour, so it can overlap a reported day.
+        let estimated: Bool
 
         fileprivate init(_ days: ArraySlice<Day>) {
             self.days = days.count
+            estimated = days.contains(where: \.thisMacOnly)
             let counts = days.compactMap(\.tokens)
             reported = counts.count
             var total: Int64 = 0

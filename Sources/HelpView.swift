@@ -32,7 +32,7 @@ struct HelpView: View {
             )
             entry(
                 "Providers and tokens",
-                "Details → Tokens shows your whole Codex account, as reported by OpenAI. This Mac’s sessions fill in days not reported yet. Point at a bar to read that day, or at a rounded figure for the exact count. Claude tokens and all spend come from this Mac. Settings → Daily usage controls the line under each provider."
+                "Details → Tokens shows your whole Codex account, as reported by OpenAI. This Mac’s sessions fill in the latest days until OpenAI reports them, and ≈ marks totals that include them. Point at a bar to read that day, or at a rounded figure for the exact count. Claude tokens and all spend come from this Mac. Settings → Daily usage controls the line under each provider."
             )
             entry(
                 "Resets",

@@ -10,6 +10,7 @@ struct QuotaLogicChecks {
         try await checkExpiredResetPolling()
         try await checkResetPollingAfterRelaunch()
         try await checkResetNoticeOnSignOut()
+        try await checkHistoryPageOwner()
         checkMenuBarLimitsSetting()
         checkMenuBarLayoutSetting()
         try await checkDashboardStatus()
@@ -591,6 +592,8 @@ struct QuotaLogicChecks {
             precondition(day(combined, "2026-09-06").tokens == 7 && day(combined, "2026-09-06").thisMacOnly)
             precondition(combined.periods.count == 1 && combined.periods[0].end == key("2026-09-06"))
             precondition(combined.periods[0].month.tokens == 1307 && combined.periods[0].month.reported == 4)
+            precondition(combined.periods[0].month.estimated && combined.periods[0].week.estimated)
+            precondition(!usage.periods[0].month.estimated && !usage.periods[0].week.estimated)
             precondition(combined.lifetimeTokens == 5000 && combined.peakDailyTokens == 900)
             precondition(combined.peakDate == key("2026-09-01"))
             precondition(combined.tokens(on: local("2026-09-06"), timeZone: timeZone) == 7)
@@ -613,23 +616,38 @@ struct QuotaLogicChecks {
             let quiet = fill(usage, [("2026-09-06", 0)], now: "2026-09-06")
             precondition(day(quiet, "2026-09-06").tokens == 0 && day(quiet, "2026-09-06").thisMacOnly)
             let record = fill(usage, [("2026-09-06", 901)], now: "2026-09-06")
-            precondition(record.peakDailyTokens == 901 && record.peakDate == key("2026-09-06"))
+            precondition(
+                record.peakDailyTokens == 900 && record.peakDate == key("2026-09-01"),
+                "This Mac can hold several accounts, so it must not set the account's peak.")
             let noPeak = fill(try report([("2026-09-01", 9)], peak: nil), [("2026-09-06", 901)], now: "2026-09-06")
             precondition(noPeak.peakDailyTokens == nil && noPeak.peakDate == nil)
             // A page that ends today can sit above older reports without repeating or losing a day.
             let old = fill(try report([("2026-04-30", 3), ("2026-03-31", 4)]), [("2026-09-06", 7)], now: "2026-09-06")
             precondition(old.periods.map(\.end) == ["2026-09-06", "2026-04-30", "2026-03-31"].map(key))
             precondition(old.periods.compactMap(\.month.tokens) == [7, 3, 4])
+            precondition(old.periods.map(\.month.estimated) == [true, false, false])
+
+            let exact = usage.periods[0].month
+            let estimate = combined.periods[0].month
+            func shown(_ total: CodexAccountUsage.Total, _ partial: Bool) -> [String] {
+                [
+                    CodexAccountHistory.amount(total, partial: partial) { String($0) },
+                    CodexAccountHistory.spokenAmount(total, partial: partial),
+                ]
+            }
+            precondition(shown(exact, true) == ["1300", HistoryText.tokens(1300)])
+            precondition(shown(estimate, false) == ["≈1307", "estimated " + HistoryText.tokens(1307)])
+            precondition(shown(estimate, true) == ["≈1307*", "estimated " + HistoryText.tokens(1307) + ", partial"])
         }
 
         let now = Date()
         let calendar = Calendar.current
         let today = CodexAccountUsage.Day.key(for: now, in: .current)
         let format = Date.ISO8601FormatStyle().year().month().day()
-        func reading(_ usage: CodexAccountUsage?, account: String? = "a", user: String? = nil) -> QuotaReading {
-            var reading = QuotaReading(
-                fetchedAt: now, windows: [], resetAccountFingerprint: account, resetCountOnlyFingerprint: user)
+        func reading(_ usage: CodexAccountUsage?, account: String? = "a", user: String? = "u") -> QuotaReading {
+            var reading = QuotaReading(fetchedAt: now, windows: [], resetAccountFingerprint: account)
             reading.accountUsage = usage
+            reading.usageUserFingerprint = user
             return reading
         }
         func row(_ usage: CodexAccountUsage?, _ totals: TokenTotals?, counting: Bool = false) -> Dashboard.Summary {
@@ -681,12 +699,13 @@ struct QuotaLogicChecks {
         precondition(kept(reading(newer), reading(earlier)) == 1)
         precondition(kept(reading(nil), nil) == nil && kept(reading(nil, account: "b"), reading(earlier)) == nil)
         precondition(kept(reading(nil, account: nil), reading(earlier, account: nil)) == nil)
-        precondition(kept(reading(nil, user: "u"), reading(earlier, user: "v")) == nil)
-        precondition(kept(reading(nil, user: "u"), reading(earlier, user: "u")) == 89)
-        precondition(kept(reading(nil, user: "u"), reading(earlier)) == nil, "An unknown owner may be someone else.")
-        // The owner must survive a reading that couldn't name its user.
-        let unnamed = reading(nil).keepingAccountUsage(from: reading(earlier, user: "v"))
-        precondition(kept(reading(nil, user: "u"), unnamed) == nil && kept(reading(nil, user: "v"), unnamed) == 89)
+        precondition(kept(reading(nil), reading(earlier, user: "v")) == nil)
+        // Without a confirmed user on both readings, the report may belong to someone else in the workspace.
+        for (next, previous) in [("u", nil), (nil, "u"), (nil, nil)] as [(String?, String?)] {
+            precondition(kept(reading(nil, user: next), reading(earlier, user: previous)) == nil)
+        }
+        let again = reading(nil).keepingAccountUsage(from: reading(earlier))
+        precondition(kept(reading(nil), again) == 89 && kept(reading(nil, user: "v"), again) == nil)
         print("Codex combined account and local days without double counting, across time zones and missed reports.")
     }
 
@@ -1456,6 +1475,64 @@ struct QuotaLogicChecks {
                 !panel.canUseReset && !panel.display.hasCurrentPercentage && panel.display.restrictionMessage == nil)
             precondition(defaults.stringArray(forKey: "restrictedCodexAccounts") == ["first-user"])
         }
+    }
+
+    static func checkHistoryPageOwner() async throws {
+        struct Next {
+            var user: String? = "first"
+            var workspace = "shared"
+            var reports = true
+            var error: QuotaError?
+        }
+        let suite = testPreferencesDomain()
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("codex", forKey: "providerSelection")
+        let usage = try JSONDecoder().decode(
+            CodexAccountUsage.self,
+            from: Data(
+                #"{"summary":{},"dailyUsageBuckets":[{"startDate":"2026-09-06","tokens":5},{"startDate":"2026-04-30","tokens":3}]}"#
+                    .utf8))
+        let older = usage.periods[1].end
+        let next = OSAllocatedUnfairLock(initialState: Next())
+        let app = AppDelegate(
+            resetStore: UsageResets(file: URL(fileURLWithPath: suite + ".reset")), defaults: defaults,
+            monitorNetwork: false,
+            readCodex: { _ in
+                let next = next.withLock { $0 }
+                if let error = next.error { throw error }
+                var reading = QuotaReading(
+                    fetchedAt: Date(), windows: [.init(minutes: 300, remaining: 31, resetsAt: nil)],
+                    resetAccountFingerprint: next.workspace)
+                reading.usageUserFingerprint = next.user
+                if next.reports { reading.accountUsage = usage }
+                return reading
+            })
+        func refresh(_ change: Next) async throws {
+            next.withLock { $0 = change }
+            app.makePanel().refresh()
+            let end = ContinuousClock.now.advanced(by: .seconds(4))
+            while app.display.refreshing, ContinuousClock.now < end {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            precondition(!app.display.refreshing)
+        }
+        app.networkChanged(available: false)
+        app.networkChanged(available: true)
+        for (change, keepsPage, keepsHistory) in [
+            (Next(), true, true), (Next(reports: false), true, true), (Next(error: .transportFailed), true, true),
+            (Next(user: "second"), false, true), (Next(user: "second", reports: false), false, false),
+            (Next(user: nil, reports: false), false, false), (Next(workspace: "other"), false, true),
+            (Next(error: .signInRequired), false, false),
+        ] as [(Next, Bool, Bool)] {
+            try await refresh(Next())
+            app.makePanel().selectCodexHistoryEnd(older)
+            precondition(app.makePanel().codexHistoryEnd == older)
+            try await refresh(change)
+            precondition((app.makePanel().codexHistoryEnd == older) == keepsPage, "\(change)")
+            precondition((app.display.accountUsage != nil) == keepsHistory, "\(change)")
+        }
+        print("Codex history and its open page never pass to another user, an unidentified user or a signed-out Mac.")
     }
 
     static func checkMenuBarLimitsSetting() {
