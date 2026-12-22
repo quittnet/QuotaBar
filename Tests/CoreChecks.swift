@@ -464,7 +464,7 @@ enum CoreChecks {
                 ["initialize", "initialized", "account/rateLimits/read"] + (expectsUserRead ? ["account/read"] : [])
                 + (scenario == "quotaFinalEOF" ? [] : ["account/usage/read"])
                 // A report is matched to its user again once it arrives.
-                + (scenario.hasSuffix("AtUsage") || reading.accountUsage != nil && reading.usageUserFingerprint != nil
+                + (scenario.hasSuffix("AtUsage") || reading.accountUsage != nil
                     ? ["account/read"] : [])
             precondition(methods == expected, "\(scenario): \(methods)")
             return reading
@@ -497,11 +497,14 @@ enum CoreChecks {
             ("signedOutAtUsage", .signInRequired, nil, nil),
             ("apiKeyAtUsage", .subscriptionRequired(.apiKey), nil, nil),
             ("bedrockAtUsage", .subscriptionRequired(.amazonBedrock), nil, nil),
-            ("signedOutAfterUsage", .signInRequired, nil, nil), ("otherUserAfterUsage", .requestFailed, nil, false),
+            ("lateLookupSignedOut", .signInRequired, nil, nil), ("unnamedSignedOut", .signInRequired, nil, nil),
+            ("signedOutAfterUsage", .signInRequired, nil, nil),
+            ("otherUserAfterUsage", .requestFailed, nil, false),
         ] as [(String, QuotaError, Bool?, Bool?)] {
             let (failure, requests) = try withMock(scenario) { () -> (QuotaError, CodexReadFailure?)? in
                 do {
-                    _ = try QuotaSource.read(executable: executable, timeout: .seconds(2))
+                    _ = try QuotaSource.read(
+                        executable: executable, timeout: .seconds(scenario == "lateLookupSignedOut" ? 6 : 2))
                     return nil
                 } catch let error as CodexReadFailure {
                     return (error.error, error)
@@ -760,9 +763,12 @@ enum CoreChecks {
         let later = [
             "signedOutAtUsage": "quotaSignedOut", "apiKeyAtUsage": "quotaApiKey", "bedrockAtUsage": "quotaBedrock",
             "signedOutAfterUsage": "quotaSignedOut", "otherUserAfterUsage": "otherUser",
-            "lookupFailedAtUsage": "userLookupFailed", "lookupFailedAfterUsage": "userLookupFailed",
+            "lookupFailedAtUsage": "userLookupFailed", "lateLookupSignedOut": "quotaSignedOut",
+            "unnamedSignedOut": "quotaSignedOut",
+            "lookupFailedAfterUsage": "userLookupFailed",
         ]
-        var signIn = scenario
+        var signIn = scenario == "unnamedSignedOut" ? "userLookupFailed" : scenario
+        var lookups: [Int] = []
         while let line = readLine() {
             let data = Data(line.utf8)
             try log.write(contentsOf: Data((line + "\n").utf8))
@@ -864,7 +870,7 @@ enum CoreChecks {
                     try reply(
                         #"{"id":5,"error":{"code":-32600,"message":"chatgpt authentication required to read token usage"}}"#
                     )
-                case _ where scenario.hasSuffix("AtUsage"):
+                case _ where scenario.hasSuffix("AtUsage") || scenario == "lateLookupSignedOut":
                     try reply(
                         #"{"id":5,"error":{"code":-32600,"message":"codex account authentication required to read token usage"}}"#
                     )
@@ -875,44 +881,52 @@ enum CoreChecks {
                 }
             case "account/read":
                 precondition((request["params"] as? [String: Any])?.isEmpty == true)
+                let id = request["id"] as! Int
+                if scenario == "lateLookupSignedOut" {
+                    // The first lookup is answered only after the second one was sent.
+                    lookups.append(id)
+                    guard lookups.count == 2 else { break }
+                    precondition(lookups[0] != lookups[1], "Two lookups share an ID")
+                    try reply(#"{"id":\#(lookups[0]),"result":{"account":{"type":"chatgpt"},"userId":"fixture-user"}}"#)
+                }
                 switch signIn {
                 case "signedOutBadUser":
-                    try reply(#"{"id":3,"result":{"requiresOpenaiAuth":true,"account":null,"userId":7}}"#)
+                    try reply(#"{"id":\#(id),"result":{"requiresOpenaiAuth":true,"account":null,"userId":7}}"#)
                 case "signedOutUnproven":
-                    try reply(#"{"id":3,"result":{"requiresOpenaiAuth":"bad","account":null}}"#)
+                    try reply(#"{"id":\#(id),"result":{"requiresOpenaiAuth":"bad","account":null}}"#)
                 case "otherUserBadFlag", "quotaOtherUserBadFlag":
                     try reply(
-                        #"{"id":3,"result":{"requiresOpenaiAuth":"bad","account":{"type":"chatgpt"},"userId":"other-user"}}"#
+                        #"{"id":\#(id),"result":{"requiresOpenaiAuth":"bad","account":{"type":"chatgpt"},"userId":"other-user"}}"#
                     )
                 case "quotaSignedOut", "emptySignedOut", "signedOutAfterLimits", "signedOutNoWorkspace":
-                    try reply(#"{"id":3,"result":{"requiresOpenaiAuth":true,"account":null}}"#)
+                    try reply(#"{"id":\#(id),"result":{"requiresOpenaiAuth":true,"account":null}}"#)
                 case "quotaMissingIdentityField":
-                    try reply(#"{"id":3,"result":{"requiresOpenaiAuth":true}}"#)
+                    try reply(#"{"id":\#(id),"result":{"requiresOpenaiAuth":true}}"#)
                 case "quotaApiKey", "apiKeyAfterLimits":
-                    try reply(#"{"id":3,"result":{"account":{"type":"apiKey"}}}"#)
+                    try reply(#"{"id":\#(id),"result":{"account":{"type":"apiKey"}}}"#)
                 case "quotaBedrock", "bedrockAfterLimits", "bedrockServiceDown", "bedrockEmptyLimits":
                     try reply(
-                        #"{"id":3,"result":{"account":{"type":"amazonBedrock","usesCodexManagedCredentials":false}}}"#
+                        #"{"id":\#(id),"result":{"account":{"type":"amazonBedrock","usesCodexManagedCredentials":false}}}"#
                     )
                 case "quotaGCP", "gcpAfterLimits", "gcpServiceDown":
-                    try reply(#"{"id":3,"result":{"account":{"type":"gcp"}}}"#)
+                    try reply(#"{"id":\#(id),"result":{"account":{"type":"gcp"}}}"#)
                 case "quotaFutureAccount":
-                    try reply(#"{"id":3,"result":{"account":{"type":"futureAccount"}}}"#)
+                    try reply(#"{"id":\#(id),"result":{"account":{"type":"futureAccount"}}}"#)
                 case "quotaUnknownIdentity", "emptyUnknownUser":
-                    try reply(#"{"id":3,"error":{"code":-32603,"message":"Account unavailable"}}"#)
+                    try reply(#"{"id":\#(id),"error":{"code":-32603,"message":"Account unavailable"}}"#)
                 case "otherUser", "quotaOtherUser", "emptyOtherAccount":
-                    try reply(#"{"id":3,"result":{"account":{"type":"chatgpt"},"userId":"other-user"}}"#)
+                    try reply(#"{"id":\#(id),"result":{"account":{"type":"chatgpt"},"userId":"other-user"}}"#)
                 case "signedOut":
-                    try reply(#"{"id":3,"result":{"account":null,"userId":"fixture-user"}}"#)
+                    try reply(#"{"id":\#(id),"result":{"account":null,"userId":"fixture-user"}}"#)
                 case "missingUser", "blockedMissingUser":
-                    try reply(#"{"id":3,"result":{"account":{"type":"chatgpt"},"userId":null}}"#)
-                case "noUserField": try reply(#"{"id":3,"result":{"account":{"type":"chatgpt"}}}"#)
-                case "numericUser": try reply(#"{"id":3,"result":{"account":{"type":"chatgpt"},"userId":7}}"#)
-                case "blankUser": try reply(#"{"id":3,"result":{"account":{"type":"chatgpt"},"userId":" "}}"#)
+                    try reply(#"{"id":\#(id),"result":{"account":{"type":"chatgpt"},"userId":null}}"#)
+                case "noUserField": try reply(#"{"id":\#(id),"result":{"account":{"type":"chatgpt"}}}"#)
+                case "numericUser": try reply(#"{"id":\#(id),"result":{"account":{"type":"chatgpt"},"userId":7}}"#)
+                case "blankUser": try reply(#"{"id":\#(id),"result":{"account":{"type":"chatgpt"},"userId":" "}}"#)
                 case "userLookupFailed", "blockedLookupFailed", "otherWorkspaceLookupFailed":
-                    try reply(#"{"id":3,"error":{"code":-32603,"message":"Unavailable"}}"#)
+                    try reply(#"{"id":\#(id),"error":{"code":-32603,"message":"Unavailable"}}"#)
                 default:
-                    try reply(#"{"id":3,"result":{"account":{"type":"chatgpt"},"userId":"fixture-user"}}"#)
+                    try reply(#"{"id":\#(id),"result":{"account":{"type":"chatgpt"},"userId":"fixture-user"}}"#)
                 }
             case "account/rateLimitResetCredit/consume":
                 switch scenario {

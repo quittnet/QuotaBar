@@ -194,13 +194,13 @@ enum QuotaSource: Sendable {
                     loginMissing = (error as? RPCError)?.chatGPTLoginMissing == true
                 }
                 // The report doesn't say whose it is, and someone can sign out or switch accounts while it loads.
-                if loginMissing || (reading.accountUsage != nil && reading.usageUserFingerprint != nil) {
-                    let account = CodexAccount(identity: try? transport.readIdentity(), loginMissing: loginMissing)
+                if loginMissing || reading.accountUsage != nil {
+                    let account = CodexAccount(identity: try? transport.readIdentity(id: 6), loginMissing: loginMissing)
                     if let ended = account.ended { throw ended }
-                    if account.user != reading.usageUserFingerprint {
+                    if let user = reading.usageUserFingerprint, account.user != user {
                         reading.accountUsage = nil
-                        if reading.usageUserFingerprint != nil, let user = account.user {
-                            throw CodexReadFailure(error: .requestFailed, workspace: nil, user: user)
+                        if let other = account.user {
+                            throw CodexReadFailure(error: .requestFailed, workspace: nil, user: other)
                         }
                     }
                 }
@@ -882,9 +882,10 @@ private struct CodexTransport {
         return CodexReadFailure(error: error, workspace: workspace, user: account.user)
     }
 
-    mutating func readIdentity() throws -> AccountIdentityResponse {
-        try send(#"{"id":3,"method":"account/read","params":{}}"#)
-        return try receive(id: 3, timeout: .seconds(2))
+    /// Each lookup on a connection needs its own ID, or a late reply to one could pass for the next.
+    mutating func readIdentity(id: Int = 3) throws -> AccountIdentityResponse {
+        try send(#"{"id":\#(id),"method":"account/read","params":{}}"#)
+        return try receive(id: id, timeout: .seconds(2))
     }
 
     mutating func receive<Result: Decodable>(id: Int, timeout: DispatchTimeInterval? = nil) throws -> Result {
