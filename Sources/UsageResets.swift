@@ -24,6 +24,39 @@ struct ResetAttempt: Codable, Equatable, Sendable {
     }
 }
 
+extension ResetAttempt {
+    private enum CodingKeys: String, CodingKey {
+        case key, creditID, accountFingerprint, startingCount, userFingerprint, workspaceFingerprint
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        key = try values.decode(UUID.self, forKey: .key)
+        creditID = try values.decodeIfPresent(String.self, forKey: .creditID)
+        accountFingerprint =
+            try values.decodeIfPresent(String.self, forKey: .workspaceFingerprint)
+            ?? values.decodeIfPresent(String.self, forKey: .accountFingerprint)
+        startingCount = try values.decodeIfPresent(Int.self, forKey: .startingCount)
+        userFingerprint = try values.decodeIfPresent(String.self, forKey: .userFingerprint)
+    }
+
+    /// QuotaBar 1.9.9 and earlier compare only the account. When a named credit's request says who asked, they must
+    /// see an account that never matches, or an older copy would let anyone in the workspace retry it.
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(key, forKey: .key)
+        try values.encodeIfPresent(creditID, forKey: .creditID)
+        try values.encodeIfPresent(startingCount, forKey: .startingCount)
+        try values.encodeIfPresent(userFingerprint, forKey: .userFingerprint)
+        if creditID != nil, let accountFingerprint, let userFingerprint {
+            try values.encode(accountFingerprint, forKey: .workspaceFingerprint)
+            try values.encode("user:" + userFingerprint, forKey: .accountFingerprint)
+        } else {
+            try values.encodeIfPresent(accountFingerprint, forKey: .accountFingerprint)
+        }
+    }
+}
+
 /// A confirmed reset on its way to Codex.
 struct ResetSubmission: Sendable {
     let attempt: ResetAttempt

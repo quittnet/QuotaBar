@@ -186,11 +186,23 @@ enum QuotaSource: Sendable {
                         ? workspace.flatMap { identity?.countOnlyFingerprint(workspace: $0) } : nil)
                 reading.usageUserFingerprint = identity?.userFingerprint
                 // Optional on older CLIs. A failed profile lookup must not discard limits or reset information.
+                var loginMissing = false
                 do {
                     try transport.send(#"{"id":5,"method":"account/usage/read","params":{}}"#)
                     reading.accountUsage = try transport.receive(id: 5, timeout: .seconds(2))
                 } catch {
-                    reading.accountUsage = nil
+                    loginMissing = (error as? RPCError)?.chatGPTLoginMissing == true
+                }
+                // The report doesn't say whose it is, and someone can sign out or switch accounts while it loads.
+                if loginMissing || (reading.accountUsage != nil && reading.usageUserFingerprint != nil) {
+                    let account = CodexAccount(identity: try? transport.readIdentity(), loginMissing: loginMissing)
+                    if let ended = account.ended { throw ended }
+                    if account.user != reading.usageUserFingerprint {
+                        reading.accountUsage = nil
+                        if reading.usageUserFingerprint != nil, let user = account.user {
+                            throw CodexReadFailure(error: .requestFailed, workspace: nil, user: user)
+                        }
+                    }
                 }
                 return reading
             }
@@ -549,9 +561,12 @@ private struct RPCError: Decodable, Error {
     let code: Int
     let message: String?
 
-    /// Codex refused the quota request because it has no ChatGPT login. Any other failure says nothing about the login.
+    /// Codex refused the request because it has no ChatGPT login. Any other failure says nothing about the login.
     var chatGPTLoginMissing: Bool {
-        code == -32600 && message?.hasSuffix("authentication required to read rate limits") == true
+        code == -32600
+            && ["rate limits", "token usage"].contains {
+                message?.hasSuffix("authentication required to read " + $0) == true
+            }
     }
 
     var resetMethodUnavailable: Bool {

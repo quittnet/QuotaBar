@@ -463,7 +463,10 @@ enum CoreChecks {
             let expected =
                 ["initialize", "initialized", "account/rateLimits/read"] + (expectsUserRead ? ["account/read"] : [])
                 + (scenario == "quotaFinalEOF" ? [] : ["account/usage/read"])
-            precondition(methods == expected)
+                // A report is matched to its user again once it arrives.
+                + (scenario.hasSuffix("AtUsage") || reading.accountUsage != nil && reading.usageUserFingerprint != nil
+                    ? ["account/read"] : [])
+            precondition(methods == expected, "\(scenario): \(methods)")
             return reading
         }
 
@@ -490,6 +493,11 @@ enum CoreChecks {
             // A model provider beside a ChatGPT login can't explain a failure that has nothing to do with the login.
             ("bedrockServiceDown", .requestFailed, nil, nil), ("gcpServiceDown", .requestFailed, nil, nil),
             ("bedrockEmptyLimits", .quotaUnavailable, true, nil),
+            // Someone signed out or switched accounts while the token report was loading.
+            ("signedOutAtUsage", .signInRequired, nil, nil),
+            ("apiKeyAtUsage", .subscriptionRequired(.apiKey), nil, nil),
+            ("bedrockAtUsage", .subscriptionRequired(.amazonBedrock), nil, nil),
+            ("signedOutAfterUsage", .signInRequired, nil, nil), ("otherUserAfterUsage", .requestFailed, nil, false),
         ] as [(String, QuotaError, Bool?, Bool?)] {
             let (failure, requests) = try withMock(scenario) { () -> (QuotaError, CodexReadFailure?)? in
                 do {
@@ -553,6 +561,13 @@ enum CoreChecks {
         for scenario in ["bedrockAfterLimits", "gcpAfterLimits", "signedOutUnproven"] {
             let reading = try read(scenario, expectsUserRead: true)
             precondition(reading.windows.count == 1 && reading.usageUserFingerprint == nil, scenario)
+        }
+        // A report that can't be matched to its user again is left out. The limits still belong to this account.
+        for scenario in ["sameUserAtUsage", "lookupFailedAtUsage", "lookupFailedAfterUsage"] {
+            let (reading, _) = try withMock(scenario) { try QuotaSource.read(executable: executable) }
+            precondition(
+                reading.accountUsage == nil && reading.windows.count == 1 && reading.usageUserFingerprint == usageUser,
+                scenario)
         }
         precondition(detailedWithPending.resetCountOnlyFingerprint == user)
         precondition(
@@ -741,6 +756,13 @@ enum CoreChecks {
             try FileHandle.standardOutput.write(contentsOf: Data((json + "\n").utf8))
         }
 
+        // Who is signed in once the token report has been requested.
+        let later = [
+            "signedOutAtUsage": "quotaSignedOut", "apiKeyAtUsage": "quotaApiKey", "bedrockAtUsage": "quotaBedrock",
+            "signedOutAfterUsage": "quotaSignedOut", "otherUserAfterUsage": "otherUser",
+            "lookupFailedAtUsage": "userLookupFailed", "lookupFailedAfterUsage": "userLookupFailed",
+        ]
+        var signIn = scenario
         while let line = readLine() {
             let data = Data(line.utf8)
             try log.write(contentsOf: Data((line + "\n").utf8))
@@ -832,11 +854,20 @@ enum CoreChecks {
                 }
             case "account/usage/read":
                 precondition(request["id"] as? Int == 5 && (request["params"] as? [String: Any])?.isEmpty == true)
+                signIn = later[scenario] ?? scenario
                 switch scenario {
                 case "usageUnsupported": try reply(#"{"id":5,"error":{"code":-32601}}"#)
                 case "usageInvalid": try reply(#"{"id":5,"result":{"summary":{"lifetimeTokens":-2}}}"#)
                 case "usageDropped": return
                 case "usageStall": break
+                case "apiKeyAtUsage":
+                    try reply(
+                        #"{"id":5,"error":{"code":-32600,"message":"chatgpt authentication required to read token usage"}}"#
+                    )
+                case _ where scenario.hasSuffix("AtUsage"):
+                    try reply(
+                        #"{"id":5,"error":{"code":-32600,"message":"codex account authentication required to read token usage"}}"#
+                    )
                 default:
                     try reply(
                         #"{"id":5,"result":{"summary":{"lifetimeTokens":12345678901},"dailyUsageBuckets":[{"startDate":"2026-08-15","tokens":123}]}}"#
@@ -844,7 +875,7 @@ enum CoreChecks {
                 }
             case "account/read":
                 precondition((request["params"] as? [String: Any])?.isEmpty == true)
-                switch scenario {
+                switch signIn {
                 case "signedOutBadUser":
                     try reply(#"{"id":3,"result":{"requiresOpenaiAuth":true,"account":null,"userId":7}}"#)
                 case "signedOutUnproven":

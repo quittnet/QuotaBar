@@ -922,6 +922,11 @@ enum ResetFlowChecks {
         let attempt = try require(store.begin(first))
         precondition(attempt.creditID == "A" && attempt.userFingerprint == "first" && !store.retryingSubmission)
         store.finish(.unknown, reading: first.reading)
+        // QuotaBar 1.9.9 looks only at the account, so it must see one that never matches this workspace.
+        let onDisk = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+        let seenByOldVersions = try require(onDisk["accountFingerprint"] as? String)
+        precondition(!seenByOldVersions.isEmpty && seenByOldVersions != reading.resetAccountFingerprint)
+        precondition(attempt.accountFingerprint == reading.resetAccountFingerprint)
         for (user, notice) in [("second", "original Codex account"), (nil, "verify the account")] {
             let other = display(user)
             let pending = reopened(file, for: other)
