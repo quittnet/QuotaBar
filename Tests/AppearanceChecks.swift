@@ -41,7 +41,8 @@ private struct DetailsRows: View {
 
 @MainActor
 private final class AppearanceTestApplication: NSApplication {
-    override var isFullKeyboardAccessEnabled: Bool { true }
+    static var keyboardNavigation = true
+    override var isFullKeyboardAccessEnabled: Bool { Self.keyboardNavigation }
 }
 
 @MainActor
@@ -83,6 +84,107 @@ enum AppearanceChecks {
         print("Pointer clicks changed both Details rows without leaving keyboard focus on the clicked choice.")
         try checkCompactScreen(destination: captureDirectory)
         checkOfflineExpiry()
+        for selection in ["both", "codex"] {
+            for keyboardNavigation in [false, true] {
+                try checkOpeningFocus(selection: selection, keyboardNavigation: keyboardNavigation)
+            }
+        }
+        print("Opening Details or clicking its chart left no focus ring. Tab and keyboard navigation still worked.")
+    }
+
+    /// macOS outlines the focused control, so nothing may hold focus until a key or keyboard navigation asks for it.
+    private static func checkOpeningFocus(selection: String, keyboardNavigation: Bool) throws {
+        AppearanceTestApplication.keyboardNavigation = keyboardNavigation
+        defer { AppearanceTestApplication.keyboardNavigation = true }
+        let suite = testPreferencesDomain()
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(selection, forKey: "providerSelection")
+        defaults.set("codex", forKey: "selectedProvider")
+        defaults.set(["details"], forKey: "expandedDashboardSections")
+        let now = Date()
+        var fixture = QuotaReading(
+            fetchedAt: now, windows: [QuotaWindow(minutes: 10080, remaining: 80, resetsAt: now + 300_000)])
+        let usage = #"{"summary":{},"dailyUsageBuckets":[{"startDate":"2026-04-02","tokens":215}]}"#
+        fixture.accountUsage = try JSONDecoder().decode(CodexAccountUsage.self, from: Data(usage.utf8))
+        let reading = fixture
+        let controller = AppDelegate(
+            resetStore: UsageResets(file: URL(fileURLWithPath: suite + ".reset")), defaults: defaults,
+            monitorNetwork: false, readCodex: { _ in reading }, readClaude: { reading },
+            readClaudeConnectionStatus: { (.notConfigured, false) })
+        controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        defer {
+            controller.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+            NSStatusBar.system.removeStatusItem(controller.item)
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while controller.makePanel().summaries.contains(where: { $0.display.refreshing || $0.countingTokens })
+            && Date() < deadline
+        { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        let panel = controller.dropdown!
+        let content = panel.contentView!
+        panel.alphaValue = 0
+        defer { panel.dismiss() }
+        func element(where matches: (AnyObject) -> Bool) -> AnyObject? {
+            func visit(_ node: AnyObject) -> AnyObject? {
+                if matches(node) { return node }
+                for child in node.accessibilityChildren?() ?? [] {
+                    if let match = visit(child as AnyObject) { return match }
+                }
+                return nil
+            }
+            return visit(panel)
+        }
+        func focused() -> String? {
+            element { $0.isAccessibilityFocused?() == true && $0.accessibilityIdentifier?()?.isEmpty == false }?
+                .accessibilityIdentifier?()
+        }
+        func open() {
+            controller.handleClick(on: controller.item.button!, at: nil)
+            settle(content)
+            precondition(panel.isKeyWindow, "The focus check requires a graphical session.")
+        }
+        open()
+        guard !keyboardNavigation else {
+            precondition(panel.firstResponder !== content, "Keyboard navigation must start on a control.")
+            return
+        }
+        precondition(focused() == nil && panel.firstResponder === content, "Opening focused \(focused() ?? "a view").")
+
+        let resting = snapshot(content).representation(using: .png, properties: [:])
+        guard let chart = element(where: { $0.accessibilityIdentifier?() == "account-daily-chart" }),
+            let frame = chart.accessibilityFrame?()
+        else { preconditionFailure("Missing the daily chart.") }
+        let center = panel.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+        func mouse(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        NSApp.postEvent(mouse(.leftMouseUp), atStart: true)
+        panel.sendEvent(mouse(.leftMouseDown))
+        if let mouseUp = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+            panel.sendEvent(mouseUp)
+        }
+        settle(content)
+        precondition(
+            snapshot(content).representation(using: .png, properties: [:]) == resting,
+            "Clicking the chart changed how it looks.")
+
+        for _ in 0..<8 where focused() != "history-metric-tokens" {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                panel.sendEvent(
+                    NSEvent.keyEvent(
+                        with: type, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                        characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48)!)
+            }
+            settle(content)
+        }
+        precondition(focused() == "history-metric-tokens", "Tab did not reach the Tokens choice.")
+        panel.dismiss()
+        open()
+        precondition(focused() == nil, "Reopening kept the ring on \(focused() ?? "a view").")
     }
 
     private static func checkOfflineExpiry() {

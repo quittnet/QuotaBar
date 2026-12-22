@@ -4,6 +4,10 @@ import SwiftUI
 /// Keep one content host while switching between the translucent and solid backdrops.
 private final class DropdownSurface: NSView {
     private let effect = NSVisualEffectView()
+    // Holds focus when the dropdown opens. It draws no focus ring, and Tab moves on to the first control.
+    // With keyboard navigation on, focus starts on that control as usual.
+    override var acceptsFirstResponder: Bool { !NSApp.isFullKeyboardAccessEnabled }
+    override var canBecomeKeyView: Bool { false }
     var style = DropdownAppearance.glass {
         didSet {
             guard style != oldValue else { return }
@@ -266,6 +270,8 @@ final class DropdownPanel: NSPanel {
         anchor = button
         scrollTarget = .top
         fitToDashboard(at: geometry)
+        // Otherwise AppKit focuses the first Details choice and outlines it.
+        if surface.acceptsFirstResponder { makeFirstResponder(surface) }
         makeKeyAndOrderFront(nil)
         button.highlight(true)
         installEventMonitors()

@@ -142,6 +142,7 @@ private struct DailyTokenChart: View {
     let label: String
     let identifier: String
     @Binding var selection: Date?
+    @LocalState private var hovering = false
     @FocusState private var focused: Bool
     @Environment(\.layoutDirection) private var layoutDirection
 
@@ -171,7 +172,9 @@ private struct DailyTokenChart: View {
         }
         .focusable()
         .focused($focused)
-        .onChange(of: focused) { if !focused { selection = nil } }
+        .onChange(of: focused) { if !focused && !hovering { selection = nil } }
+        // A click keeps the day under the pointer without leaving a focus ring around the chart.
+        .simultaneousGesture(TapGesture().onEnded { focused = false })
         .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
             let forward: KeyEquivalent = layoutDirection == .rightToLeft ? .leftArrow : .rightArrow
             select(press.key == forward ? index + 1 : index - 1)
@@ -189,9 +192,11 @@ private struct DailyTokenChart: View {
 
     private func hover(_ phase: HoverPhase, width: CGFloat) {
         guard case .active(let point) = phase else {
+            hovering = false
             selection = nil
             return
         }
+        hovering = true
         let position = point.x / max(1, width)
         select(Int((layoutDirection == .rightToLeft ? 1 - position : position) * CGFloat(days.count)))
     }
