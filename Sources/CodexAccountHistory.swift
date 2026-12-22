@@ -23,7 +23,9 @@ struct CodexAccountHistory: View {
                 ) {}
             }
             HistoryStatGrid(stats: stats)
-            if localPartial, usage.periods.first?.days.contains(where: \.thisMacOnly) == true {
+            if localPartial,
+                usage.today?.thisMacOnly == true || usage.periods.first?.days.contains(where: \.thisMacOnly) == true
+            {
                 Text("* Partial. Some records on this Mac couldn’t be read.")
                     .font(.caption).foregroundStyle(.caption)
                     .fixedSize(horizontal: false, vertical: true)
@@ -45,13 +47,14 @@ struct CodexAccountHistory: View {
             unit: total.tokens == nil ? nil : total.tokens == 1 ? "token" : "tokens",
             spokenTitle: title + ", through " + end,
             spokenValue: spokenAmount(total), identifier: "account-total-30",
-            help: "All Codex use on your account through \(end), as reported by OpenAI."
+            help: "OpenAI’s daily counts for your account through \(end)."
                 + (total.estimated ? " " + Self.estimateNote : ""),
             provider: .codex,
             days: period.days.map {
                 HistoryDay(
                     date: $0.date, tokens: $0.tokens,
-                    label: $0.label + ($0.thisMacOnly ? " · this Mac so far" + (localPartial ? "*" : "") : ""))
+                    label: $0.label + ($0.thisMacOnly ? " · this Mac so far" : ""),
+                    partial: $0.thisMacOnly && localPartial)
             },
             firstDayLabel: shortLabel(period.start),
             lastDayLabel: period.end == today ? "Today" : shortLabel(period.end),
@@ -137,7 +140,7 @@ struct CodexAccountHistory: View {
     }
 
     private var todayStat: HistoryStat {
-        let day = usage.periods.first?.days.last { $0.date == today }
+        let day = usage.today ?? usage.periods.first?.days.last { $0.date == today }
         guard let day, let tokens = day.tokens else {
             return HistoryStat(
                 label: "Today", value: "—", spokenLabel: "Today", spokenValue: "No report yet",

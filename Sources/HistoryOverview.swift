@@ -5,6 +5,11 @@ struct HistoryDay {
     let date: Date
     let tokens: Int64?
     let label: String
+    /// Some of this Mac's records couldn't be read, so the count can be low.
+    var partial = false
+
+    var title: String { label + (partial ? "*" : "") }
+    var spoken: String { label + ", " + (tokens.map(HistoryText.tokens) ?? "No report") + (partial ? ", partial" : "") }
 }
 
 /// A secondary figure below the chart. VoiceOver and the tooltip carry the exact amount.
@@ -53,7 +58,7 @@ struct HistoryOverview<Accessory: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 2) {
-                    Text(verbatim: selected?.label ?? title)
+                    Text(verbatim: selected?.title ?? title)
                         .font(.callout).foregroundStyle(.caption)
                         .accessibilityHidden(true)
                     Spacer(minLength: 0)
@@ -174,16 +179,12 @@ private struct DailyTokenChart: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
-        .accessibilityValue(spoken(days[index]))
+        .accessibilityValue(days[index].spoken)
         .accessibilityAdjustableAction { direction in
             select(direction == .increment ? index + 1 : index - 1)
         }
         .accessibilityIdentifier(identifier)
         .help("Move across the chart or use the arrow keys to read each day.")
-    }
-
-    private func spoken(_ day: HistoryDay) -> String {
-        day.label + ", " + (day.tokens.map(HistoryText.tokens) ?? "No report")
     }
 
     private func hover(_ phase: HoverPhase, width: CGFloat) {
@@ -205,7 +206,7 @@ private struct DailyTokenChart: View {
                     .overlay(alignment: peakAlignment(index)) {
                         if index == peak {
                             // The tallest bar gives the chart its scale.
-                            Text(verbatim: HistoryText.compact(maximum))
+                            Text(verbatim: HistoryText.compact(maximum) + (days[index].partial ? "*" : ""))
                                 .font(.caption).foregroundStyle(.caption)
                                 .fixedSize()
                                 .frame(height: Self.peakLabelHeight, alignment: .top)

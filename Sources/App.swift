@@ -1319,7 +1319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let previous = state.reading
                 state.reading = reading?.keepingAccountUsage(from: previous)
                 if source == .codex, let previous, state.reading?.hasSameUsageOwner(as: previous) != true {
-                    codexHistoryEnd = nil
+                    resetCodexHistorySelection()
                 }
                 state.needsVerification = false
                 state.failure = nil
@@ -1330,24 +1330,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     state.balancePoll = resets.nextBalancePoll(for: reading, at: quotaNow())
                 }
             case .failure(let error):
+                let codexFailure = error as? CodexReadFailure
+                let quotaError = codexFailure?.error ?? error as? QuotaError
                 state.missingCLI =
-                    error is ProviderCLIPaths.MissingNode || (error as? QuotaError) == .codexNotFound
+                    error is ProviderCLIPaths.MissingNode || quotaError == .codexNotFound
                     || (error as? ClaudeUsageClient.Failure) == .notInstalled
                 state.failure =
                     (error as? LocalizedError)?.errorDescription
                     ?? "Couldn’t read \(source.name) limits. Try refreshing."
                 let transientCodexFailure: Bool
-                switch error as? QuotaError {
+                switch quotaError {
                 case .signInRequired?, .subscriptionRequired?:
                     // A verified sign-out or non-subscription session ends the previous subscription account.
-                    state.accountIssue = error as? QuotaError
+                    state.accountIssue = quotaError
                     state.reading = nil
-                    codexHistoryEnd = nil
+                    resetCodexHistorySelection()
                     state.restrictionUnconfirmed = false
                     resets.clearUnverifiedBalanceNotice(for: nil)
                     transientCodexFailure = false
                 case .codexNotFound?, .quotaUnavailable?: transientCodexFailure = false
                 default: transientCodexFailure = source == .codex && !state.missingCLI
+                }
+                if let codexFailure, let previous = state.reading {
+                    // The limits failed, but Codex named the account. Nothing from another account may stay.
+                    state.reading = previous.kept(after: codexFailure)
+                    if previous.accountUsage != nil, state.reading?.accountUsage == nil {
+                        resetCodexHistorySelection()
+                    }
+                    if state.reading == nil {
+                        state.restrictionUnconfirmed = false
+                        resets.clearUnverifiedBalanceNotice(for: nil)
+                    }
                 }
                 if !transientCodexFailure {
                     state.consecutiveFailures = 0

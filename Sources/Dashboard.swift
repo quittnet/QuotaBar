@@ -85,7 +85,7 @@ struct Dashboard: View {
             case .spend: unavailable = "Spend unavailable"
             case .both: unavailable = "Usage unavailable"
             }
-            // The account's count for today covers every device, once OpenAI reports it.
+            // The account's count for today covers more than this Mac, once OpenAI reports it.
             let reported = display.accountUsage?.tokens(on: display.now)
             guard let tokens, tokens.hasRetainedUsage else {
                 if let reported, mode != .spend {

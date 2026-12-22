@@ -57,6 +57,19 @@ struct QuotaReading: Sendable {
     func hasSameUsageOwner(as other: QuotaReading) -> Bool {
         resetAccountFingerprint == other.resetAccountFingerprint && usageUserFingerprint == other.usageUserFingerprint
     }
+
+    /// What can stay on screen after a failed refresh that still confirmed who is signed in.
+    func kept(after failure: CodexReadFailure) -> QuotaReading? {
+        let confirmed = [
+            (now: failure.workspace, before: resetAccountFingerprint),
+            (now: failure.user, before: usageUserFingerprint),
+        ].filter { $0.now != nil }
+        if confirmed.contains(where: { $0.before != nil && $0.before != $0.now }) { return nil }
+        var reading = self
+        // Without a user on the last reading, its history could belong to someone else.
+        if confirmed.contains(where: { $0.before == nil }) { reading.accountUsage = nil }
+        return reading
+    }
 }
 
 struct QuotaResetCredits: Sendable {
@@ -131,20 +144,26 @@ enum QuotaSource: Sendable {
                 do {
                     response = try transport.receive(id: 2)
                 } catch is RPCError {
-                    throw transport.quotaReadFailure()
+                    throw transport.quotaReadFailure(.requestFailed)
+                } catch QuotaError.invalidResponse {
+                    throw transport.quotaReadFailure(.invalidResponse)
+                }
+                let workspace = response.resetAccountFingerprint
+                guard response.hasReading else {
+                    throw transport.quotaReadFailure(.quotaUnavailable, workspace: workspace)
                 }
                 let credits = response.quotaResetCredits
                 let mayOfferCountOnly =
                     credits?.canClaim(at: fetchedAt) == true && credits?.preferredCreditID(at: fetchedAt) == nil
                 // Token history belongs to one user, so confirm who is signed in on every refresh.
-                let user = response.resetAccountFingerprint.flatMap {
-                    try? transport.readCountOnlyFingerprint(workspace: $0)
-                }
+                let identity = workspace == nil ? nil : try? transport.readIdentity()
                 let needsResetIdentity =
                     includeCountOnlyIdentity || mayOfferCountOnly || response.ordinaryUsageAllowed == false
                 var reading = try response.reading(
-                    fetchedAt: fetchedAt, resetCountOnlyFingerprint: needsResetIdentity ? user : nil)
-                reading.usageUserFingerprint = user
+                    fetchedAt: fetchedAt,
+                    resetCountOnlyFingerprint: needsResetIdentity
+                        ? workspace.flatMap { identity?.countOnlyFingerprint(workspace: $0) } : nil)
+                reading.usageUserFingerprint = identity?.userFingerprint
                 // Optional on older CLIs. A failed profile lookup must not discard limits or reset information.
                 do {
                     try transport.send(#"{"id":5,"method":"account/usage/read","params":{}}"#)
@@ -178,7 +197,7 @@ enum QuotaSource: Sendable {
                 guard let workspace = account.resetAccountFingerprint else { return .accountChanged }
                 let currentFingerprint =
                     creditID == nil
-                    ? try transport.readCountOnlyFingerprint(workspace: workspace)
+                    ? try transport.readIdentity().countOnlyFingerprint(workspace: workspace)
                     : workspace
                 guard currentFingerprint == accountFingerprint else { return .accountChanged }
 
@@ -457,6 +476,15 @@ enum QuotaError: LocalizedError, Equatable {
     }
 }
 
+/// A failed refresh during which Codex still confirmed who is signed in. A nil value is unknown, not signed out.
+struct CodexReadFailure: LocalizedError {
+    let error: QuotaError
+    let workspace: String?
+    let user: String?
+
+    var errorDescription: String? { error.errorDescription }
+}
+
 private struct InitializeResponse: Decodable {}
 
 private struct ReplyHeader: Decodable {
@@ -518,6 +546,20 @@ private struct AccountIdentityResponse: Decodable {
         account = try values.decode(Account?.self, forKey: .account)
         requiresOpenaiAuth = try values.decodeIfPresent(Bool.self, forKey: .requiresOpenaiAuth)
         userId = try values.decodeIfPresent(String.self, forKey: .userId)
+    }
+
+    private var user: String? {
+        guard account?.type == "chatgpt", let userId,
+            !userId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return userId
+    }
+
+    /// Names the user alone, so a failed quota request that reports no workspace can still show a change.
+    var userFingerprint: String? { user.map { fingerprint("QuotaBar usage user v1\u{0}\($0)") } }
+
+    func countOnlyFingerprint(workspace: String) -> String? {
+        user.map { fingerprint("QuotaBar count-only reset v1\u{0}\(workspace)\u{0}\($0)") }
     }
 }
 
@@ -677,8 +719,10 @@ struct RateLimitsResponse: Decodable {
         }
     }
 
+    var hasReading: Bool { !windows.isEmpty || ordinaryUsageAllowed == false }
+
     func reading(fetchedAt: Date, resetCountOnlyFingerprint: String? = nil) throws -> QuotaReading {
-        guard !windows.isEmpty || ordinaryUsageAllowed == false else { throw QuotaError.quotaUnavailable }
+        guard hasReading else { throw QuotaError.quotaUnavailable }
         let active = windows.filter { $0.resetsAt.map { $0 > fetchedAt } ?? true }
         // An expired sibling must not hide a current limit or a fresh restriction. If every window
         // expired, retain those deadlines so percentages stay stale while the credit balance can still reconcile.
@@ -721,29 +765,24 @@ private struct CodexTransport {
         }
     }
 
-    mutating func quotaReadFailure() -> QuotaError {
-        do {
-            try send(#"{"id":3,"method":"account/read","params":{}}"#)
-            let identity: AccountIdentityResponse = try receive(id: 3, timeout: .seconds(2))
-            if let type = identity.account?.type, let account = QuotaError.NonSubscriptionAccount(rawValue: type) {
-                return .subscriptionRequired(account)
-            }
-            if identity.account == nil && identity.requiresOpenaiAuth == true { return .signInRequired }
-        } catch {
-            // A failed identity check cannot establish that the user signed out.
+    /// Limits can fail while the account is still readable. Say who is signed in, so another person's data can go.
+    mutating func quotaReadFailure(_ error: QuotaError, workspace: String? = nil) -> any Error {
+        // A failed identity check cannot establish that the user signed out or changed.
+        let identity = try? readIdentity()
+        if let type = identity?.account?.type, let account = QuotaError.NonSubscriptionAccount(rawValue: type) {
+            return QuotaError.subscriptionRequired(account)
         }
-        return .requestFailed
+        if let identity, identity.account == nil, identity.requiresOpenaiAuth == true {
+            return QuotaError.signInRequired
+        }
+        let user = identity?.userFingerprint
+        guard workspace != nil || user != nil else { return error }
+        return CodexReadFailure(error: error, workspace: workspace, user: user)
     }
 
-    mutating func readCountOnlyFingerprint(workspace: String) throws -> String? {
+    mutating func readIdentity() throws -> AccountIdentityResponse {
         try send(#"{"id":3,"method":"account/read","params":{}}"#)
-        let account: AccountIdentityResponse = try receive(id: 3, timeout: .seconds(2))
-        guard account.account?.type == "chatgpt", let user = account.userId,
-            !user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
-            return nil
-        }
-        return fingerprint("QuotaBar count-only reset v1\u{0}\(workspace)\u{0}\(user)")
+        return try receive(id: 3, timeout: .seconds(2))
     }
 
     mutating func receive<Result: Decodable>(id: Int, timeout: DispatchTimeInterval? = nil) throws -> Result {

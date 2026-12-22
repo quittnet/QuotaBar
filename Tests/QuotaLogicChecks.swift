@@ -608,6 +608,16 @@ struct QuotaLogicChecks {
             // One evening west of Greenwich can already be in tomorrow's report. Don't count it under today as well.
             let ahead = fill(try report([("2026-09-07", 100)]), [("2026-09-06", 100)], now: "2026-09-06")
             precondition(ahead.periods[0].month.tokens == 100 && day(ahead, "2026-09-06").tokens == nil)
+            // Today's own figure still matches the summary under the provider.
+            precondition(ahead.today?.tokens == 100 && ahead.today?.thisMacOnly == true)
+            for (rows, mac, expected, local) in [
+                ([("2026-09-07", 9), ("2026-09-06", 5)], 6, 6, true),
+                ([("2026-09-07", 9), ("2026-09-06", 5)], 5, 5, false), ([("2026-09-05", 9)], 0, 0, true),
+            ] as [([(String, Int64)], Int64, Int64, Bool)] {
+                let today = fill(try report(rows), [("2026-09-06", mac)], now: "2026-09-06").today
+                precondition(today?.tokens == expected && today?.thisMacOnly == local, zone)
+            }
+            precondition(fill(usage, [], now: "2026-09-06").today == nil)
             let behind = fill(
                 try report([("2026-09-03", 9)]), [("2026-09-04", 1), ("2026-09-05", 2), ("2026-09-06", 3)],
                 now: "2026-09-06")
@@ -639,6 +649,10 @@ struct QuotaLogicChecks {
             precondition(shown(estimate, false) == ["≈1307", "estimated " + HistoryText.tokens(1307)])
             precondition(shown(estimate, true) == ["≈1307*", "estimated " + HistoryText.tokens(1307) + ", partial"])
         }
+        let bar = HistoryDay(date: .distantPast, tokens: 7, label: "Sep 6", partial: true)
+        precondition(bar.title == "Sep 6*" && bar.spoken == "Sep 6, 7 tokens, partial")
+        let missing = HistoryDay(date: .distantPast, tokens: nil, label: "Sep 5")
+        precondition(missing.title == "Sep 5" && missing.spoken == "Sep 5, No report")
 
         let now = Date()
         let calendar = Calendar.current
@@ -1482,7 +1496,10 @@ struct QuotaLogicChecks {
             var user: String? = "first"
             var workspace = "shared"
             var reports = true
-            var error: QuotaError?
+            var error: (any Error)?
+        }
+        func failure(_ error: QuotaError = .requestFailed, workspace: String? = nil, user: String? = nil) -> Next {
+            Next(error: CodexReadFailure(error: error, workspace: workspace, user: user))
         }
         let suite = testPreferencesDomain()
         let defaults = UserDefaults(suiteName: suite)!
@@ -1520,18 +1537,35 @@ struct QuotaLogicChecks {
         app.networkChanged(available: false)
         app.networkChanged(available: true)
         for (change, keepsPage, keepsHistory) in [
-            (Next(), true, true), (Next(reports: false), true, true), (Next(error: .transportFailed), true, true),
+            (Next(), true, true), (Next(reports: false), true, true),
+            (Next(error: QuotaError.transportFailed), true, true),
             (Next(user: "second"), false, true), (Next(user: "second", reports: false), false, false),
             (Next(user: nil, reports: false), false, false), (Next(workspace: "other"), false, true),
-            (Next(error: .signInRequired), false, false),
+            (Next(error: QuotaError.signInRequired), false, false),
+            // The limits failed, but Codex still said who is signed in.
+            (failure(user: "first"), true, true), (failure(user: "second"), false, false),
+            (failure(.quotaUnavailable, workspace: "shared"), true, true),
+            (failure(.quotaUnavailable, workspace: "shared", user: "first"), true, true),
+            (failure(.quotaUnavailable, workspace: "shared", user: "second"), false, false),
+            (failure(.quotaUnavailable, workspace: "other", user: "first"), false, false),
+            (failure(.quotaUnavailable, workspace: "other"), false, false),
         ] as [(Next, Bool, Bool)] {
             try await refresh(Next())
+            let visit = app.makePanel().codexHistoryVisit
             app.makePanel().selectCodexHistoryEnd(older)
             precondition(app.makePanel().codexHistoryEnd == older)
             try await refresh(change)
             precondition((app.makePanel().codexHistoryEnd == older) == keepsPage, "\(change)")
             precondition((app.display.accountUsage != nil) == keepsHistory, "\(change)")
+            precondition((app.makePanel().codexHistoryVisit == visit) == keepsPage, "A selected day must go too.")
+            // Another account's limits and resets are as wrong as its history.
+            precondition(change.error == nil || (app.display.reading != nil) == keepsHistory, "\(change)")
         }
+        // Limits stay when the last reading never named its user, but its history could be anyone's.
+        try await refresh(Next(user: nil))
+        precondition(app.display.accountUsage != nil)
+        try await refresh(failure(user: "second"))
+        precondition(app.display.accountUsage == nil && app.display.reading != nil)
         print("Codex history and its open page never pass to another user, an unidentified user or a signed-out Mac.")
     }
 

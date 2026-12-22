@@ -13,7 +13,7 @@ extension Date {
     }
 }
 
-/// OpenAI's report covers every device and environment on the account, but can trail the current day.
+/// OpenAI's report covers the whole account, but can trail the current day.
 /// It has no per-model prices, so spend always comes from local history.
 struct CodexAccountUsage: Decodable, Sendable {
     let lifetimeTokens: Int64?
@@ -22,6 +22,9 @@ struct CodexAccountUsage: Decodable, Sendable {
     let currentStreakDays: Int64?
     let longestStreakDays: Int64?
     let periods: [Period]
+    /// Today on its own, matching the provider summary. OpenAI can already be on tomorrow, which leaves this Mac's
+    /// count for today out of the totals but not out of this figure.
+    private(set) var today: Day?
     private let counts: [Date: Int64]
     var latestDay: Day? { periods.first?.days.last }
 
@@ -59,7 +62,15 @@ struct CodexAccountUsage: Decodable, Sendable {
             counts[date] = day.tokens
             filled.insert(date)
         }
-        return CodexAccountUsage(self, counts: counts, thisMac: filled)
+        var usage = CodexAccountUsage(self, counts: counts, thisMac: filled)
+        let reported = self.counts[today]
+        let onThisMac = local.last { Day.key(for: $0.date, in: timeZone) == today }?.tokens
+        if let onThisMac, onThisMac > reported ?? -1 {
+            usage.today = Day(date: today, tokens: onThisMac, thisMacOnly: true)
+        } else if let reported {
+            usage.today = Day(date: today, tokens: reported)
+        }
+        return usage
     }
 
     struct Day: Sendable {

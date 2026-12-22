@@ -467,24 +467,37 @@ enum CoreChecks {
             return reading
         }
 
-        for (scenario, expected) in [
-            ("quotaSignedOut", QuotaError.signInRequired), ("quotaApiKey", .subscriptionRequired(.apiKey)),
-            ("quotaBedrock", .subscriptionRequired(.amazonBedrock)), ("quotaGCP", .subscriptionRequired(.gcp)),
-            ("quotaFutureAccount", .requestFailed),
-            ("quotaMissingIdentityField", .requestFailed), ("quotaRejected", .requestFailed),
-            ("quotaUnknownIdentity", .requestFailed),
-            ("quotaStall", .timedOut), ("quotaDropped", .transportFailed), ("quotaMalformed", .invalidResponse),
-            ("quotaPartialEOF", .transportFailed), ("quotaUnrelatedEOF", .transportFailed),
-        ] {
-            let (failure, requests) = try withMock(scenario) { () -> QuotaError? in
+        // A failed quota request still says who is signed in whenever Codex can confirm it.
+        let signedIn = try read("default", expectsUserRead: true)
+        for (scenario, expected, sameWorkspace, sameUser) in [
+            ("quotaSignedOut", .signInRequired, nil, nil), ("quotaApiKey", .subscriptionRequired(.apiKey), nil, nil),
+            ("quotaBedrock", .subscriptionRequired(.amazonBedrock), nil, nil),
+            ("quotaGCP", .subscriptionRequired(.gcp), nil, nil), ("quotaFutureAccount", .requestFailed, nil, nil),
+            ("quotaMissingIdentityField", .requestFailed, nil, nil), ("quotaRejected", .requestFailed, nil, true),
+            ("quotaOtherUser", .requestFailed, nil, false), ("quotaUnknownIdentity", .requestFailed, nil, nil),
+            ("quotaStall", .timedOut, nil, nil), ("quotaDropped", .transportFailed, nil, nil),
+            ("quotaMalformed", .invalidResponse, nil, true), ("quotaPartialEOF", .transportFailed, nil, nil),
+            ("quotaUnrelatedEOF", .transportFailed, nil, nil), ("emptySignedOut", .signInRequired, nil, nil),
+            ("emptyOtherAccount", .quotaUnavailable, false, false), ("emptyUnknownUser", .quotaUnavailable, true, nil),
+            ("emptyNoWorkspace", .quotaUnavailable, nil, true),
+        ] as [(String, QuotaError, Bool?, Bool?)] {
+            let (failure, requests) = try withMock(scenario) { () -> (QuotaError, CodexReadFailure?)? in
                 do {
                     _ = try QuotaSource.read(executable: executable, timeout: .seconds(2))
                     return nil
+                } catch let error as CodexReadFailure {
+                    return (error.error, error)
                 } catch let error as QuotaError {
-                    return error
+                    return (error, nil)
                 }
             }
-            precondition(failure == expected, "Unexpected failure for " + scenario)
+            precondition(failure?.0 == expected, "Unexpected failure for " + scenario)
+            let confirmed = failure?.1
+            precondition((confirmed != nil) == (sameWorkspace != nil || sameUser != nil), scenario)
+            precondition(
+                confirmed?.workspace.map { $0 == signedIn.resetAccountFingerprint } == sameWorkspace
+                    && confirmed?.user.map { $0 == signedIn.usageUserFingerprint } == sameUser, scenario)
+            precondition(confirmed == nil || confirmed?.errorDescription == expected.errorDescription)
             precondition(!requests.contains { ($0["method"] as? String)?.contains("consume") == true })
         }
 
@@ -518,8 +531,10 @@ enum CoreChecks {
         precondition(noWorkspace.resetCountOnlyFingerprint == nil)
         precondition(detailed.resetAccountFingerprint == workspace && detailed.resetCountOnlyFingerprint == nil)
         // Every refresh names the user behind the token report, without changing which readings carry a reset identity.
-        precondition([countOnly, detailed, detailedWithPending].allSatisfy { $0.usageUserFingerprint == user })
-        precondition(otherUser.usageUserFingerprint == otherUser.resetCountOnlyFingerprint)
+        let usageUser = countOnly.usageUserFingerprint!
+        precondition(usageUser.count == 64 && usageUser != user && usageUser != workspace)
+        precondition([detailed, detailedWithPending].allSatisfy { $0.usageUserFingerprint == usageUser })
+        precondition(otherUser.usageUserFingerprint != nil && otherUser.usageUserFingerprint != usageUser)
         precondition([noUser, failedUserLookup, noWorkspace].allSatisfy { $0.usageUserFingerprint == nil })
         precondition(detailedWithPending.resetCountOnlyFingerprint == user)
         precondition(
@@ -637,7 +652,7 @@ enum CoreChecks {
                 let params = request["params"] as? [String: Any]
                 switch scenario {
                 case "quotaSignedOut", "quotaApiKey", "quotaBedrock", "quotaGCP", "quotaFutureAccount",
-                    "quotaRejected", "quotaUnknownIdentity", "quotaMissingIdentityField":
+                    "quotaRejected", "quotaOtherUser", "quotaUnknownIdentity", "quotaMissingIdentityField":
                     try reply(#"{"id":2,"error":{"code":-32603,"message":"Provider request failed"}}"#)
                 case "quotaFinalEOF", "quotaPartialEOF", "quotaUnrelatedEOF":
                     let final: String
@@ -651,6 +666,12 @@ enum CoreChecks {
                 case "quotaDropped": return
                 case "quotaStall": break
                 case "quotaMalformed": try reply(#"{"id":2,"result":"bad"}"#)
+                case "emptySignedOut", "emptyUnknownUser":
+                    try reply(#"{"id":2,"result":{"rateLimits":{},"accountId":"fixture-account"}}"#)
+                case "emptyOtherAccount":
+                    try reply(#"{"id":2,"result":{"rateLimits":{},"accountId":"different-account"}}"#)
+                case "emptyNoWorkspace":
+                    try reply(#"{"id":2,"result":{"rateLimits":{},"accountId":null}}"#)
                 case "blockedZero", "blockedMissingUser", "blockedLookupFailed":
                     try reply(
                         #"{"id":2,"result":{"ordinaryUsageAllowed":false,"rateLimits":{},"accountId":"fixture-account","rateLimitResetCredits":{"availableCount":0,"credits":[]}}}"#
@@ -698,7 +719,7 @@ enum CoreChecks {
             case "account/read":
                 precondition((request["params"] as? [String: Any])?.isEmpty == true)
                 switch scenario {
-                case "quotaSignedOut":
+                case "quotaSignedOut", "emptySignedOut":
                     try reply(#"{"id":3,"result":{"requiresOpenaiAuth":true,"account":null}}"#)
                 case "quotaMissingIdentityField":
                     try reply(#"{"id":3,"result":{"requiresOpenaiAuth":true}}"#)
@@ -712,9 +733,9 @@ enum CoreChecks {
                     try reply(#"{"id":3,"result":{"account":{"type":"gcp"}}}"#)
                 case "quotaFutureAccount":
                     try reply(#"{"id":3,"result":{"account":{"type":"futureAccount"}}}"#)
-                case "quotaUnknownIdentity":
+                case "quotaUnknownIdentity", "emptyUnknownUser":
                     try reply(#"{"id":3,"error":{"code":-32603,"message":"Account unavailable"}}"#)
-                case "otherUser":
+                case "otherUser", "quotaOtherUser", "emptyOtherAccount":
                     try reply(#"{"id":3,"result":{"account":{"type":"chatgpt"},"userId":"other-user"}}"#)
                 case "signedOut":
                     try reply(#"{"id":3,"result":{"account":null,"userId":"fixture-user"}}"#)
