@@ -175,9 +175,32 @@ enum QuotaSource: Sendable {
                 let mayOfferCountOnly =
                     credits?.canClaim(at: fetchedAt) == true && credits?.preferredCreditID(at: fetchedAt) == nil
                 // Token history belongs to one user, so confirm who is signed in on every refresh.
-                let identity = try? transport.readIdentity()
+                var identity = try? transport.readIdentity()
                 // The account can end between the two replies. These limits then belong to nobody signed in.
                 if let ended = CodexAccount(identity: identity).ended { throw ended }
+                // Optional on older CLIs. A failed profile lookup must not discard limits or reset information.
+                var usage: CodexAccountUsage?
+                var loginMissing = false
+                do {
+                    try transport.send(#"{"id":5,"method":"account/usage/read","params":{}}"#)
+                    usage = try transport.receive(id: 5, timeout: .seconds(2))
+                } catch {
+                    loginMissing = (error as? RPCError)?.chatGPTLoginMissing == true
+                }
+                // The report doesn't say whose it is, and someone can sign out or switch accounts while it loads.
+                var after = CodexAccount()
+                if loginMissing || usage != nil {
+                    after = CodexAccount(identity: try? transport.readIdentity(id: 6), loginMissing: loginMissing)
+                }
+                // A slow answer to the first lookup still says who was signed in before the report.
+                identity = identity ?? transport.lateIdentity
+                let before = CodexAccount(identity: identity)
+                if let ended = after.ended { throw ended }
+                if let user = after.user, before.ended != nil || (before.user != nil && before.user != user) {
+                    throw CodexReadFailure(error: .requestFailed, workspace: nil, user: user)
+                }
+                if let ended = before.ended { throw ended }
+                if before.user != nil, before.user != after.user { usage = nil }
                 let needsResetIdentity =
                     includeCountOnlyIdentity || mayOfferCountOnly || response.ordinaryUsageAllowed == false
                 var reading = try response.reading(
@@ -185,25 +208,7 @@ enum QuotaSource: Sendable {
                     resetCountOnlyFingerprint: needsResetIdentity
                         ? workspace.flatMap { identity?.countOnlyFingerprint(workspace: $0) } : nil)
                 reading.usageUserFingerprint = identity?.userFingerprint
-                // Optional on older CLIs. A failed profile lookup must not discard limits or reset information.
-                var loginMissing = false
-                do {
-                    try transport.send(#"{"id":5,"method":"account/usage/read","params":{}}"#)
-                    reading.accountUsage = try transport.receive(id: 5, timeout: .seconds(2))
-                } catch {
-                    loginMissing = (error as? RPCError)?.chatGPTLoginMissing == true
-                }
-                // The report doesn't say whose it is, and someone can sign out or switch accounts while it loads.
-                if loginMissing || reading.accountUsage != nil {
-                    let account = CodexAccount(identity: try? transport.readIdentity(id: 6), loginMissing: loginMissing)
-                    if let ended = account.ended { throw ended }
-                    if let user = reading.usageUserFingerprint, account.user != user {
-                        reading.accountUsage = nil
-                        if let other = account.user {
-                            throw CodexReadFailure(error: .requestFailed, workspace: nil, user: other)
-                        }
-                    }
-                }
+                reading.accountUsage = usage
                 return reading
             }
         } catch is RPCError {
@@ -849,6 +854,8 @@ private struct CodexTransport {
     private let deadline: DispatchTime
     private var buffer = Data()
     private let decoder = JSONDecoder()
+    /// The first identity lookup's answer, when it arrived after QuotaBar stopped waiting for it.
+    private(set) var lateIdentity: AccountIdentityResponse?
 
     init(reader: FileHandle, writer: FileHandle, timeout: DispatchTimeInterval) {
         self.reader = reader
@@ -892,9 +899,11 @@ private struct CodexTransport {
         let responseDeadline = timeout.map { min(deadline, DispatchTime.now() + $0) } ?? deadline
         while true {
             let line = try readLine(deadline: responseDeadline)
-            guard let header = try? decoder.decode(ReplyHeader.self, from: line),
-                header.id == id, header.method == nil
-            else {
+            guard let header = try? decoder.decode(ReplyHeader.self, from: line), header.method == nil else { continue }
+            guard header.id == id else {
+                if header.id == 3 {
+                    lateIdentity = (try? decoder.decode(Reply<AccountIdentityResponse>.self, from: line))?.result
+                }
                 continue
             }
             guard let reply = try? decoder.decode(Reply<Result>.self, from: line) else {

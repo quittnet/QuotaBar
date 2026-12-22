@@ -497,14 +497,16 @@ enum CoreChecks {
             ("signedOutAtUsage", .signInRequired, nil, nil),
             ("apiKeyAtUsage", .subscriptionRequired(.apiKey), nil, nil),
             ("bedrockAtUsage", .subscriptionRequired(.amazonBedrock), nil, nil),
-            ("lateLookupSignedOut", .signInRequired, nil, nil), ("unnamedSignedOut", .signInRequired, nil, nil),
+            ("lateLookupSignedOut", .signInRequired, nil, nil), ("lateLookupOtherUser", .requestFailed, nil, false),
+            ("lateLookupWasSignedOut", .requestFailed, nil, false), ("lateLookupNoReport", .signInRequired, nil, nil),
+            ("unnamedSignedOut", .signInRequired, nil, nil),
             ("signedOutAfterUsage", .signInRequired, nil, nil),
             ("otherUserAfterUsage", .requestFailed, nil, false),
         ] as [(String, QuotaError, Bool?, Bool?)] {
             let (failure, requests) = try withMock(scenario) { () -> (QuotaError, CodexReadFailure?)? in
                 do {
                     _ = try QuotaSource.read(
-                        executable: executable, timeout: .seconds(scenario == "lateLookupSignedOut" ? 6 : 2))
+                        executable: executable, timeout: .seconds(scenario.hasPrefix("lateLookup") ? 6 : 2))
                     return nil
                 } catch let error as CodexReadFailure {
                     return (error.error, error)
@@ -565,6 +567,10 @@ enum CoreChecks {
             let reading = try read(scenario, expectsUserRead: true)
             precondition(reading.windows.count == 1 && reading.usageUserFingerprint == nil, scenario)
         }
+        // A slow first answer that names the same user is as good as a prompt one.
+        let late = try read("lateLookupSameUser", expectsUserRead: true)
+        precondition(late.accountUsage != nil && late.usageUserFingerprint == usageUser)
+        precondition(late.resetCountOnlyFingerprint == user)
         // A report that can't be matched to its user again is left out. The limits still belong to this account.
         for scenario in ["sameUserAtUsage", "lookupFailedAtUsage", "lookupFailedAfterUsage"] {
             let (reading, _) = try withMock(scenario) { try QuotaSource.read(executable: executable) }
@@ -764,6 +770,7 @@ enum CoreChecks {
             "signedOutAtUsage": "quotaSignedOut", "apiKeyAtUsage": "quotaApiKey", "bedrockAtUsage": "quotaBedrock",
             "signedOutAfterUsage": "quotaSignedOut", "otherUserAfterUsage": "otherUser",
             "lookupFailedAtUsage": "userLookupFailed", "lateLookupSignedOut": "quotaSignedOut",
+            "lateLookupOtherUser": "otherUser", "lateLookupWasSignedOut": "otherUser",
             "unnamedSignedOut": "quotaSignedOut",
             "lookupFailedAfterUsage": "userLookupFailed",
         ]
@@ -862,6 +869,10 @@ enum CoreChecks {
                 precondition(request["id"] as? Int == 5 && (request["params"] as? [String: Any])?.isEmpty == true)
                 signIn = later[scenario] ?? scenario
                 switch scenario {
+                case "lateLookupNoReport":
+                    // The first lookup is answered while the report is loading, and then the report fails.
+                    try reply(#"{"id":\#(lookups[0]),"result":{"requiresOpenaiAuth":true,"account":null}}"#)
+                    try reply(#"{"id":5,"error":{"code":-32603,"message":"Unavailable"}}"#)
                 case "usageUnsupported": try reply(#"{"id":5,"error":{"code":-32601}}"#)
                 case "usageInvalid": try reply(#"{"id":5,"result":{"summary":{"lifetimeTokens":-2}}}"#)
                 case "usageDropped": return
@@ -882,12 +893,15 @@ enum CoreChecks {
             case "account/read":
                 precondition((request["params"] as? [String: Any])?.isEmpty == true)
                 let id = request["id"] as! Int
-                if scenario == "lateLookupSignedOut" {
+                if scenario.hasPrefix("lateLookup") {
                     // The first lookup is answered only after the second one was sent.
                     lookups.append(id)
                     guard lookups.count == 2 else { break }
                     precondition(lookups[0] != lookups[1], "Two lookups share an ID")
-                    try reply(#"{"id":\#(lookups[0]),"result":{"account":{"type":"chatgpt"},"userId":"fixture-user"}}"#)
+                    try reply(
+                        scenario == "lateLookupWasSignedOut"
+                            ? #"{"id":\#(lookups[0]),"result":{"requiresOpenaiAuth":true,"account":null}}"#
+                            : #"{"id":\#(lookups[0]),"result":{"account":{"type":"chatgpt"},"userId":"fixture-user"}}"#)
                 }
                 switch signIn {
                 case "signedOutBadUser":
