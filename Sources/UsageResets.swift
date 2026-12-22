@@ -10,6 +10,9 @@ struct ResetAttempt: Codable, Equatable, Sendable {
     /// Nil when Codex couldn't name the user, and for requests saved by QuotaBar 1.9.9 and earlier.
     var userFingerprint: String?
 
+    /// A count-only reset is bound to its user through the account fingerprint.
+    fileprivate var saysWhoAsked: Bool { creditID == nil || userFingerprint != nil }
+
     fileprivate var hasBoundOwner: Bool {
         accountFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
@@ -19,6 +22,14 @@ struct ResetAttempt: Codable, Equatable, Sendable {
         return currentOwner == accountFingerprint
             && (userFingerprint == nil || userFingerprint == reading.usageUserFingerprint)
     }
+}
+
+/// A confirmed reset on its way to Codex.
+struct ResetSubmission: Sendable {
+    let attempt: ResetAttempt
+    let isRetry: Bool
+    /// Call once the account check allows the request, right before sending it.
+    let save: @Sendable () throws -> Void
 }
 
 extension QuotaReading {
@@ -309,6 +320,17 @@ final class UsageResets {
     private var pending: ResetAttempt?
     private var selection: ResetAttempt?
     private(set) var retryingSubmission = false
+    /// A request that doesn't say who asked is saved only when the account check allows it. If QuotaBar quits before
+    /// then, nothing was sent, and nothing is left for someone else in the workspace to retry.
+    private var savesBeforeSending = false
+
+    var submission: ResetSubmission? {
+        guard phase == .submitting, let pending else { return nil }
+        let unsaved = savesBeforeSending ? file : nil
+        return ResetSubmission(attempt: pending, isRetry: retryingSubmission) {
+            if let unsaved { try Self.writePrivate(try JSONEncoder().encode(pending), to: unsaved) }
+        }
+    }
     private var completedFile: URL { file.appendingPathExtension("completed") }
     private var completedBalance: CompletedReset?
     private var hasCountOnlyReceipt: Bool {
@@ -604,8 +626,10 @@ final class UsageResets {
                     releaseLock()
                     return nil
                 }
-                try Self.writePrivate(try JSONEncoder().encode(attempt), to: file)
+                savesBeforeSending = !attempt.saysWhoAsked
+                if !savesBeforeSending { try Self.writePrivate(try JSONEncoder().encode(attempt), to: file) }
             } else {
+                savesBeforeSending = false
                 // A prior attempt may have published its name but failed to sync the directory.
                 try Self.syncDirectory(file.deletingLastPathComponent())
             }
@@ -637,7 +661,7 @@ final class UsageResets {
             phase = .uncertain
             notice = "Codex hasn’t confirmed the reset. Retry the same request to check it."
             return
-        case .failedBeforeSending, .accountChanged, .accountUnconfirmed, .unavailable:
+        case .failedBeforeSending, .notSaved, .accountChanged, .accountUnconfirmed, .unavailable:
             // An earlier attempt with this same key may still need reconciliation.
             switch outcome {
             case .accountChanged:
@@ -683,10 +707,15 @@ final class UsageResets {
                 try writeCompletions(receipts, historyID: history?.id ?? UUID())
                 knownReceipts = receipts
             }
-            try FileManager.default.removeItem(at: file)
+            do {
+                try FileManager.default.removeItem(at: file)
+            } catch CocoaError.fileNoSuchFile where savesBeforeSending {
+                // The request was refused before it was saved.
+            }
             try Self.syncDirectory(file.deletingLastPathComponent())
             pending = nil
             phase = .ready
+            if outcome == .notSaved { throw RecordFailure.storage }
         } catch {
             let failure = RecordFailure(error)
             if failure == .storage { needsWriteCheck = true }
@@ -882,14 +911,14 @@ final class UsageResets {
         return try PrivateFile.read(url, maximumBytes: maximumRecoveryBytes)
     }
 
-    private static func syncDirectory(_ directory: URL) throws {
+    private nonisolated static func syncDirectory(_ directory: URL) throws {
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         defer { close(fd) }
         guard fsync(fd) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
     }
 
-    private static func writePrivate(_ bytes: Data, to url: URL) throws {
+    private nonisolated static func writePrivate(_ bytes: Data, to url: URL) throws {
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".reset-write-" + UUID().uuidString)
         let fd = open(temporary.path, O_WRONLY | O_EXCL | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }

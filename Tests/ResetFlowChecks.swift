@@ -140,6 +140,7 @@ enum ResetFlowChecks {
         let namedAttempt = try require(detailedStore.begin(before))
         precondition(
             namedAttempt.creditID == "A" && namedAttempt.accountFingerprint == before.reading?.resetAccountFingerprint)
+        try require(detailedStore.submission).save()
         detailedStore.finish(.unknown, reading: before.reading)
         let pendingNamed = UsageResets(file: detailFile)
         let otherAccount = try detailed(["A", "B"], account: "another")
@@ -938,6 +939,34 @@ enum ResetFlowChecks {
         precondition(returned.notice != nil)
         returned.received(display("second").reading!, generation: returned.readGeneration())
         precondition(returned.notice == nil)
+
+        // Without a user, nothing is saved until the account check allows the request.
+        let unnamed = display(nil)
+        let unowned = directory.appendingPathComponent("unowned.json")
+        for outcome in [QuotaResetClaimResult.accountUnconfirmed, .accountChanged, .failedBeforeSending, .notSaved] {
+            let store = reopened(unowned, for: unnamed)
+            store.prepare(unnamed)
+            let attempt = try require(store.begin(unnamed))
+            precondition(attempt.userFingerprint == nil)
+            precondition(!FileManager.default.fileExists(atPath: unowned.path))
+            store.finish(outcome, reading: unnamed.reading)
+            precondition(store.phase == (outcome == .notSaved ? .storageUnavailable : .ready) && store.notice != nil)
+            precondition(!FileManager.default.fileExists(atPath: unowned.path) && store.submission == nil)
+            store.received(unnamed.reading!, generation: store.readGeneration())
+            precondition(store.phase == .ready && store.canPrepare(unnamed), "A refresh must clear a failed save")
+        }
+        let sent = reopened(unowned, for: unnamed)
+        sent.prepare(unnamed)
+        let request = try require(sent.begin(unnamed))
+        try require(sent.submission).save()
+        sent.finish(.unknown, reading: unnamed.reading)
+        let retried = reopened(unowned, for: unnamed)
+        retried.prepare(unnamed)
+        precondition(retried.begin(unnamed) == request && retried.submission?.isRetry == true)
+        try require(retried.submission).save()
+        // A retry that sends nothing keeps the earlier request.
+        retried.finish(.accountUnconfirmed, reading: unnamed.reading)
+        precondition(retried.phase == .uncertain && FileManager.default.fileExists(atPath: unowned.path))
 
         // QuotaBar 1.9.9 saved no user, so its request can still be checked by anyone in that workspace.
         let saved = directory.appendingPathComponent("saved-by-1.9.9.json")

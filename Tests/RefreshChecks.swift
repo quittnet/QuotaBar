@@ -72,7 +72,7 @@ enum RefreshChecks {
             resetStore: UsageResets(file: root.appendingPathComponent("pending.json")), defaults: preferences,
             monitorNetwork: false, quotaNow: { Date().addingTimeInterval(clockOffset) },
             readCodex: { _ in try fixture.codex() }, readClaude: { fixture.claude() },
-            redeem: { _, _ in preconditionFailure("Unexpected reset") }
+            redeem: { _ in preconditionFailure("Unexpected reset") }
         )
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)

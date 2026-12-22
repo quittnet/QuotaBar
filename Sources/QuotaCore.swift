@@ -138,7 +138,8 @@ struct QuotaResetCredits: Sendable {
 }
 
 enum QuotaResetClaimResult: Sendable, Equatable {
-    case reset, nothingToReset, noCredit, accountChanged, accountUnconfirmed, unavailable, failedBeforeSending, unknown
+    case reset, nothingToReset, noCredit, accountChanged, accountUnconfirmed, unavailable, unknown
+    case failedBeforeSending, notSaved
 }
 
 /// The result of a reset, with whatever Codex confirmed about the account before it finished or failed.
@@ -204,6 +205,7 @@ enum QuotaSource: Sendable {
         accountFingerprint: String?,
         userFingerprint: String? = nil,
         isRetry: Bool = false,
+        save: () throws -> Void,
         executable: URL? = nil,
         timeout: DispatchTimeInterval = .seconds(20)
     ) -> QuotaResetClaim {
@@ -234,9 +236,9 @@ enum QuotaSource: Sendable {
                 if creditID != nil, workspace != accountFingerprint { return .accountChanged }
                 if creditID == nil || userFingerprint != nil {
                     guard account.user != nil else { return .accountUnconfirmed }
-                } else if !isRetry, identity == nil || account.user != nil {
-                    // The saved request doesn't say who asked, and Codex could. Sending it would let anyone else in
-                    // the workspace retry it. The next refresh names the user, and the reset can then be confirmed again.
+                } else if !isRetry, identity?.leavesUserOut != true {
+                    // The request doesn't say who asked, and Codex could. Sending it would let anyone else in the
+                    // workspace retry it. The next refresh names the user, and the reset can then be confirmed again.
                     return .accountUnconfirmed
                 }
                 if creditID == nil, identity?.countOnlyFingerprint(workspace: workspace) != accountFingerprint {
@@ -251,6 +253,7 @@ enum QuotaSource: Sendable {
                         creditId: creditID
                     ))
                 let payload = try JSONEncoder().encode(request)
+                do { try save() } catch { return .notSaved }
                 // A transport failure after attempting to write can leave the outcome unknown.
                 mayHaveSentClaim = true
                 try transport.send(payload)
@@ -588,6 +591,9 @@ private struct AccountIdentityResponse: Decodable {
     let account: Account?
     let requiresOpenaiAuth: Bool?
     let userId: String?
+    /// Older versions of Codex leave the user out, and so does Codex with another provider. A user that can't be read
+    /// is different, because Codex knew who it was.
+    let leavesUserOut: Bool
 
     private enum CodingKeys: String, CodingKey { case account, requiresOpenaiAuth, userId }
 
@@ -597,6 +603,7 @@ private struct AccountIdentityResponse: Decodable {
         // One unreadable field must not hide what the others confirm.
         requiresOpenaiAuth = try? values.decodeIfPresent(Bool.self, forKey: .requiresOpenaiAuth)
         userId = try? values.decodeIfPresent(String.self, forKey: .userId)
+        leavesUserOut = try !values.contains(.userId) || values.decodeNil(forKey: .userId)
     }
 
     /// Codex reports no account when the user signed out or has to sign in again.

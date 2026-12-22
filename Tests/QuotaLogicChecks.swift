@@ -1349,7 +1349,7 @@ struct QuotaLogicChecks {
                     fetchedAt: Date(), windows: [], resetCredits: .init(availableCount: 3),
                     resetCountOnlyFingerprint: "sample")
             },
-            redeem: { _, _ in preconditionFailure("Balance verification must not submit a reset") })
+            redeem: { _ in preconditionFailure("Balance verification must not submit a reset") })
         try JSONSerialization.data(withJSONObject: [
             "account": "sample", "count": 3, "time": Date().addingTimeInterval(-3600).timeIntervalSinceReferenceDate,
         ]).write(to: receipt)
@@ -1409,7 +1409,7 @@ struct QuotaLogicChecks {
                             windows: [.init(minutes: 300, remaining: 64, resetsAt: nil)],
                             resetCredits: .init(availableCount: 3), resetCountOnlyFingerprint: "sample")
                     },
-                    redeem: { _, _ in preconditionFailure("Balance verification must not submit a reset") })
+                    redeem: { _ in preconditionFailure("Balance verification must not submit a reset") })
                 app.networkChanged(available: false)
                 app.networkChanged(available: true)
                 return app
@@ -1611,7 +1611,7 @@ struct QuotaLogicChecks {
                     }
                     if holds { release.wait() }
                     return try result.get()
-                }, redeem: { _, _ in preconditionFailure("The outcome is supplied by the check") })
+                }, redeem: { _ in preconditionFailure("The outcome is supplied by the check") })
         }
         func settle(_ app: AppDelegate) async throws {
             let end = ContinuousClock.now.advanced(by: .seconds(4))
@@ -1852,7 +1852,7 @@ struct QuotaLogicChecks {
             let app = AppDelegate(
                 resetStore: store, defaults: defaults, monitorNetwork: false,
                 readCodex: { _ in throw URLError(.timedOut) },
-                redeem: { _, _ in preconditionFailure("Balance verification must not submit a reset") })
+                redeem: { _ in preconditionFailure("Balance verification must not submit a reset") })
             let now = Date()
             let reading = QuotaReading(
                 fetchedAt: now, windows: [.init(minutes: 300, remaining: 64, resetsAt: nil)],

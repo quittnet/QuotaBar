@@ -576,9 +576,11 @@ enum CoreChecks {
             identity: String? = nil,
             by requester: String? = nil,
             isRetry: Bool = true,
+            saveFails: Bool = false,
             confirms: CodexAccount? = nil,
             sends: Bool = true
         ) throws {
+            var saves = 0
             let (outcome, requests) = try withMock(scenario) {
                 QuotaSource.claimReset(
                     idempotencyKey: key,
@@ -586,6 +588,10 @@ enum CoreChecks {
                     accountFingerprint: identity,
                     userFingerprint: requester,
                     isRetry: isRetry,
+                    save: {
+                        saves += 1
+                        if saveFails { throw CocoaError(.fileWriteOutOfSpace) }
+                    },
                     executable: executable,
                     timeout: ["stall", "ignoresTermination"].contains(scenario) ? .milliseconds(750) : .seconds(5)
                 )
@@ -605,6 +611,8 @@ enum CoreChecks {
             }
             let claims = requests.filter { $0["method"] as? String == "account/rateLimitResetCredit/consume" }
             precondition(claims.count == (sends ? 1 : 0))
+            // A refused request must leave no record. One that is sent must have a record first.
+            precondition(saves == (sends || saveFails ? 1 : 0), "\(scenario) saved \(saves) times")
             if identity != nil, scenario != "initFail" {
                 let reads = requests.filter { $0["method"] as? String == "account/rateLimits/read" }
                 precondition(reads.count == 1)
@@ -688,16 +696,24 @@ enum CoreChecks {
             }
         }
         // A new request that doesn't say who asked is held back while Codex could still name them.
-        for (scenario, confirms) in [("reset", signedInAccount), ("userLookupFailed", workspaceOnly)] {
+        for (scenario, confirms) in [
+            ("reset", signedInAccount), ("userLookupFailed", workspaceOnly), ("numericUser", workspaceOnly),
+            ("blankUser", workspaceOnly),
+        ] {
             try claim(
                 scenario, expected: .accountUnconfirmed, creditID: originalCredit, identity: workspace, isRetry: false,
                 confirms: confirms, sends: false)
         }
         // Older versions of Codex never name the user, and neither does Codex with another model provider.
-        for scenario in ["missingUser", "bedrockAfterLimits"] {
+        for scenario in ["missingUser", "noUserField", "bedrockAfterLimits"] {
             try claim(
                 scenario, expected: .unknown, creditID: originalCredit, identity: workspace, isRetry: false,
                 confirms: workspaceOnly)
+        }
+        for scenario in ["missingUser", "reset"] {
+            try claim(
+                scenario, expected: .notSaved, creditID: originalCredit, identity: workspace, saveFails: true,
+                sends: false)
         }
         // A request saved before QuotaBar recorded the user can still be checked in its own workspace.
         for scenario in ["missingUser", "userLookupFailed", "bedrockAfterLimits"] {
@@ -859,6 +875,9 @@ enum CoreChecks {
                     try reply(#"{"id":3,"result":{"account":null,"userId":"fixture-user"}}"#)
                 case "missingUser", "blockedMissingUser":
                     try reply(#"{"id":3,"result":{"account":{"type":"chatgpt"},"userId":null}}"#)
+                case "noUserField": try reply(#"{"id":3,"result":{"account":{"type":"chatgpt"}}}"#)
+                case "numericUser": try reply(#"{"id":3,"result":{"account":{"type":"chatgpt"},"userId":7}}"#)
+                case "blankUser": try reply(#"{"id":3,"result":{"account":{"type":"chatgpt"},"userId":" "}}"#)
                 case "userLookupFailed", "blockedLookupFailed", "otherWorkspaceLookupFailed":
                     try reply(#"{"id":3,"error":{"code":-32603,"message":"Unavailable"}}"#)
                 default:

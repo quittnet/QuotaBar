@@ -6,8 +6,8 @@ private final class MockRedemption: @unchecked Sendable {
     private let lock = NSLock()
     private var calls = 0
     var count: Int { lock.withLock { calls } }
-    func submit(_ attempt: ResetAttempt, isRetry: Bool) -> QuotaResetClaim {
-        precondition(!isRetry, "A first request must not skip the check for who asked")
+    func submit(_ submission: ResetSubmission) -> QuotaResetClaim {
+        precondition(!submission.isRetry, "A first request must not skip the check for who asked")
         lock.withLock { calls += 1 }
         return QuotaResetClaim(result: .reset)
     }
@@ -154,7 +154,7 @@ enum MenuChecks {
                 reads.record(.claude)
                 return claude.get()
             },
-            redeem: { mock.submit($0, isRetry: $1) })
+            redeem: { mock.submit($0) })
         let initialLayout: MenuBarLayout = UsageProvider.detected().count > 1 ? .both : .percentage
         precondition(controller.menuLayout == initialLayout)
         precondition(controller.percentageMode == .remaining)
