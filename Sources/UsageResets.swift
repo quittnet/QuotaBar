@@ -6,6 +6,9 @@ struct ResetAttempt: Codable, Equatable, Sendable {
     let creditID: String?
     let accountFingerprint: String?
     let startingCount: Int?
+    /// Who asked for the reset. Two people can share the workspace that a named credit belongs to.
+    /// Requests saved by QuotaBar 1.9.9 and earlier don't have it.
+    var userFingerprint: String?
 
     fileprivate var hasBoundOwner: Bool {
         accountFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -14,6 +17,7 @@ struct ResetAttempt: Codable, Equatable, Sendable {
     fileprivate func matchesOwner(in reading: QuotaReading) -> Bool {
         guard let currentOwner = reading.resetOwner(for: creditID) else { return false }
         return currentOwner == accountFingerprint
+            && (userFingerprint == nil || userFingerprint == reading.usageUserFingerprint)
     }
 }
 
@@ -508,7 +512,7 @@ final class UsageResets {
             pending
             ?? ResetAttempt(
                 key: UUID(), creditID: target, accountFingerprint: reading.resetOwner(for: target),
-                startingCount: reading.resetCredits?.availableCount)
+                startingCount: reading.resetCredits?.availableCount, userFingerprint: reading.usageUserFingerprint)
         confirmationFence = recoveryFence
         confirmationHistoryID = verifiedHistoryID
         confirmationReceipts = knownReceipts.filter { !$0.isOtherAccount(reading) }
@@ -633,7 +637,7 @@ final class UsageResets {
             phase = .uncertain
             notice = "Codex hasn’t confirmed the reset. Retry the same request to check it."
             return
-        case .failedBeforeSending, .accountChanged, .unavailable:
+        case .failedBeforeSending, .accountChanged, .accountUnconfirmed, .unavailable:
             // An earlier attempt with this same key may still need reconciliation.
             switch outcome {
             case .accountChanged:
@@ -642,6 +646,11 @@ final class UsageResets {
                     ? Self.retryNotice
                     : "The signed-in account changed. Check the current balance before using a reset."
                 if retryingSubmission { pendingAccountNotice = Self.differentAccountNotice }
+            case .accountUnconfirmed:
+                notice =
+                    retryingSubmission
+                    ? Self.retryNotice
+                    : "Codex didn’t confirm your account, so no reset was sent. Refresh, then try again."
             case .unavailable: notice = "This Codex client does not support resets. Update Codex to retry."
             default: notice = "Couldn’t reach Codex. Try again."
             }
@@ -920,8 +929,11 @@ final class UsageResets {
             if phase == .uncertain, let pending, pending.hasBoundOwner {
                 // The reading identifies the active account even when another window holds the reset lock.
                 // Keep the request's own outcome for the owner's return.
-                if let owner = reading.resetOwner(for: pending.creditID) {
-                    pendingAccountNotice = owner == pending.accountFingerprint ? nil : Self.differentAccountNotice
+                if let owner = reading.resetOwner(for: pending.creditID),
+                    owner != pending.accountFingerprint || pending.userFingerprint == nil
+                        || reading.usageUserFingerprint != nil
+                {
+                    pendingAccountNotice = pending.matchesOwner(in: reading) ? nil : Self.differentAccountNotice
                 } else {
                     pendingAccountNotice = "Refresh limits so Codex can verify the account for the pending reset."
                 }

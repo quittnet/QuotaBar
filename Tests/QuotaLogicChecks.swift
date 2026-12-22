@@ -1636,12 +1636,25 @@ struct QuotaLogicChecks {
             precondition(keeps || app.display.restrictionMessage == nil, label)
         }
 
-        for (index, (outcome, retries)) in [
-            (QuotaResetClaimResult.accountChanged, false), (.accountChanged, true), (.failedBeforeSending, false),
-            (.unavailable, false), (.noCredit, false),
+        let same = CodexAccount(workspace: "shared", user: "first")
+        let second = CodexAccount(workspace: "shared", user: "second")
+        let elsewhere = CodexAccount(workspace: "other")
+        let signedOut = CodexAccount(ended: .signInRequired)
+        for (index, (outcome, account, keeps)) in [
+            (QuotaResetClaimResult.accountChanged, second, false), (.accountChanged, elsewhere, false),
+            (.accountChanged, signedOut, false),
+            // The reset failed for another reason, after Codex had already named someone else.
+            (.failedBeforeSending, elsewhere, false), (.failedBeforeSending, CodexAccount(user: "second"), false),
+            (.failedBeforeSending, CodexAccount(ended: .subscriptionRequired(.apiKey)), false),
+            (.accountUnconfirmed, elsewhere, false),
+            // Nothing named another account, so what is on screen still belongs to this one.
+            (.accountUnconfirmed, CodexAccount(), true), (.accountUnconfirmed, CodexAccount(workspace: "shared"), true),
+            (.failedBeforeSending, CodexAccount(), true), (.failedBeforeSending, same, true),
+            (.unavailable, same, true), (.noCredit, same, true),
         ].enumerated() {
-            for online in [true, false] {
-                let store = UsageResets(file: URL(fileURLWithPath: "\(suite)-\(index)-\(online).reset"))
+            for (online, retries) in [(true, false), (true, true), (false, false), (false, true)] {
+                if retries, outcome == .noCredit { continue }
+                let store = UsageResets(file: URL(fileURLWithPath: "\(suite)-\(index)-\(online)-\(retries).reset"))
                 let app = launch(store)
                 let visit = try await openHistory(app)
                 store.prepare(app.display)
@@ -1653,14 +1666,16 @@ struct QuotaLogicChecks {
                 }
                 reads.withLock { $0.result = .failure(QuotaError.transportFailed) }
                 if !online { app.networkChanged(available: false) }
-                app.finishReset(outcome)
-                let keeps = outcome != .accountChanged
-                let label = "\(outcome), retries \(retries), online \(online)"
+                app.finishReset(outcome, account: account)
+                let label = "\(outcome), \(account), retries \(retries), online \(online)"
                 check(app, visit: visit, keeps: keeps, label + ", before its refresh")
                 try await settle(app)
                 check(app, visit: visit, keeps: keeps, label)
-                if !keeps {
-                    precondition(store.notice?.contains(retries ? "account" : "account changed") == true, label)
+                let notice = store.notice ?? ""
+                if keeps {
+                    precondition(!notice.contains("changed") && !notice.contains("original"), label)
+                } else {
+                    precondition(notice.contains(retries ? "original Codex account" : "account changed"), label)
                 }
                 // A saved request still waits for its own account.
                 precondition((store.phase == .uncertain) == retries, label)

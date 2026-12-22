@@ -6,9 +6,9 @@ private final class MockRedemption: @unchecked Sendable {
     private let lock = NSLock()
     private var calls = 0
     var count: Int { lock.withLock { calls } }
-    func submit(_ attempt: ResetAttempt) -> QuotaResetClaimResult {
+    func submit(_ attempt: ResetAttempt) -> QuotaResetClaim {
         lock.withLock { calls += 1 }
-        return .reset
+        return QuotaResetClaim(result: .reset)
     }
 }
 

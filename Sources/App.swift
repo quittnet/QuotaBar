@@ -102,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let readClaudeConnectionStatus: @Sendable () -> (status: ClaudeConnection.Status, managed: Bool)
     private let performClaudeConnectionChange: @Sendable (Bool) throws -> Void
     private let resets: UsageResets
-    private let redeem: @Sendable (ResetAttempt) -> QuotaResetClaimResult
+    private let redeem: @Sendable (ResetAttempt) -> QuotaResetClaim
 
     private var claudeConnectionStatus = ClaudeConnection.Status.notConfigured
     private var claudeConnectionCheck: Task<Void, Never>?
@@ -130,10 +130,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         performClaudeConnectionChange: @escaping @Sendable (Bool) throws -> Void = { disconnect in
             if disconnect { try ClaudeConnection.disconnect() } else { try ClaudeConnection.connect() }
         },
-        redeem: @escaping @Sendable (ResetAttempt) -> QuotaResetClaimResult = { attempt in
+        redeem: @escaping @Sendable (ResetAttempt) -> QuotaResetClaim = { attempt in
             QuotaSource.claimReset(
                 idempotencyKey: attempt.key, creditID: attempt.creditID,
-                accountFingerprint: attempt.accountFingerprint)
+                accountFingerprint: attempt.accountFingerprint, userFingerprint: attempt.userFingerprint)
         }
     ) {
         networkMonitor = monitorNetwork ? NetworkChanges() : nil
@@ -750,15 +750,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateViews()
         let redeem = self.redeem
         Task {
-            let outcome = await Task.detached(priority: .userInitiated) { redeem(attempt) }.value
-            finishReset(outcome)
+            let claim = await Task.detached(priority: .userInitiated) { redeem(attempt) }.value
+            finishReset(claim.result, account: claim.account)
         }
     }
 
-    func finishReset(_ outcome: QuotaResetClaimResult) {
+    func finishReset(_ result: QuotaResetClaimResult, account: CodexAccount = CodexAccount()) {
+        var outcome = result
+        // A later step can fail after Codex already named another account.
+        if [.failedBeforeSending, .accountUnconfirmed].contains(outcome), let reading = codex.reading,
+            reading.kept(for: account) == nil
+        {
+            outcome = .accountChanged
+        }
         resets.finish(outcome, reading: codex.reading)
         // The last reading may be someone else's now, and the refresh that would replace it can fail.
-        if outcome == .accountChanged { clearCodexReading() }
+        removeOtherCodexAccount(account)
         if networkAvailable == false {
             updateViews()
         } else {
@@ -1395,17 +1402,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Nothing from another account may stay once Codex names the one signed in. That holds when the limits
     /// failed, and when a newer refresh replaces this result, because that refresh can fail too.
     private func removeOtherCodexAccount(after result: Result<QuotaReading?, Error>) {
-        guard let previous = codex.reading else { return }
-        let kept: QuotaReading?
         switch result {
         case .success(let reading):
-            kept = previous.kept(forWorkspace: reading?.resetAccountFingerprint, user: reading?.usageUserFingerprint)
+            removeOtherCodexAccount(
+                CodexAccount(workspace: reading?.resetAccountFingerprint, user: reading?.usageUserFingerprint))
         case .failure(let failure as CodexReadFailure):
-            kept = previous.kept(forWorkspace: failure.workspace, user: failure.user)
-        case .failure(QuotaError.signInRequired), .failure(QuotaError.subscriptionRequired(_)): kept = nil
+            removeOtherCodexAccount(CodexAccount(workspace: failure.workspace, user: failure.user))
+        case .failure(let error as QuotaError):
+            switch error {
+            case .signInRequired, .subscriptionRequired: removeOtherCodexAccount(CodexAccount(ended: error))
+            default: return
+            }
         case .failure: return
         }
-        guard let kept else { return clearCodexReading() }
+    }
+
+    private func removeOtherCodexAccount(_ account: CodexAccount) {
+        guard let previous = codex.reading else { return }
+        guard let kept = previous.kept(for: account) else { return clearCodexReading() }
         if previous.accountUsage != nil, kept.accountUsage == nil { resetCodexHistorySelection() }
         codex.reading = kept
     }

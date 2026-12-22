@@ -102,7 +102,8 @@ struct ResetLogicStressChecks {
             guard phase == .submitting, let pending else { return }
             selection = nil
             if outcome == .unknown
-                || (retrying && [.accountChanged, .unavailable, .failedBeforeSending].contains(outcome))
+                || (retrying
+                    && [.accountChanged, .accountUnconfirmed, .unavailable, .failedBeforeSending].contains(outcome))
             {
                 phase = .uncertain
                 return
@@ -153,7 +154,8 @@ struct ResetLogicStressChecks {
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: directory) }
         let outcomes: [QuotaResetClaimResult] = [
-            .unknown, .reset, .nothingToReset, .noCredit, .accountChanged, .unavailable, .failedBeforeSending,
+            .unknown, .reset, .nothingToReset, .noCredit, .accountChanged, .accountUnconfirmed, .unavailable,
+            .failedBeforeSending,
         ]
         var events = 0
         var dispatched = 0
@@ -244,7 +246,7 @@ struct ResetLogicStressChecks {
         try detailedReceipts(in: directory)
         print(
             "Reset model stress passed: \(events) events, 48 seeds, \(dispatched) dispatches, \(retries) retries, "
-                + "\(completions) resets, \(relaunches) relaunches; all seven outcomes, detailed receipts, and storage recovery checked."
+                + "\(completions) resets, \(relaunches) relaunches; all eight outcomes, detailed receipts, and storage recovery checked."
         )
     }
 

@@ -52,7 +52,9 @@ enum ResetFlowChecks {
         precondition(
             resumed.phase == .uncertain && resumed.canPrepare(display(0)) && resumed.needsCountOnlyIdentityRefresh)
         precondition(!resumed.canPrepare(display(3, account: "other")))
-        for failure in [QuotaResetClaimResult.failedBeforeSending, .accountChanged, .unavailable] {
+        for failure in [
+            QuotaResetClaimResult.failedBeforeSending, .accountChanged, .accountUnconfirmed, .unavailable,
+        ] {
             let previousConfirmation = resumed.confirmationGeneration
             resumed.prepare(valid)
             precondition(resumed.confirmationGeneration != previousConfirmation)
@@ -81,6 +83,7 @@ enum ResetFlowChecks {
 
         for outcome in [
             QuotaResetClaimResult.nothingToReset, .noCredit, .unavailable, .failedBeforeSending, .accountChanged,
+            .accountUnconfirmed,
         ] {
             let current = display(2, observedAt: refreshed)
             resumed.prepare(current)
@@ -143,6 +146,7 @@ enum ResetFlowChecks {
         precondition(!pendingNamed.canPrepare(missingAccount) && !pendingNamed.canPrepare(otherAccount))
         pendingNamed.prepare(before)
         precondition(pendingNamed.begin(before) == namedAttempt)
+        try checkNamedResetOwner(in: dir, reading: before.reading!)
         let unboundFile = dir.appendingPathComponent("legacy-pending.json")
         let legacyRecord = try JSONEncoder().encode(
             ResetAttempt(key: UUID(), creditID: "A", accountFingerprint: nil, startingCount: 2))
@@ -894,5 +898,64 @@ enum ResetFlowChecks {
     static func require<T>(_ value: T?) throws -> T {
         guard let value else { throw CocoaError(.coderInvalidValue) }
         return value
+    }
+
+    /// Two people can share the workspace that a named credit belongs to. Only the one who asked may retry.
+    @MainActor private static func checkNamedResetOwner(in directory: URL, reading: QuotaReading) throws {
+        func display(_ user: String?) -> QuotaDisplay {
+            var reading = reading
+            reading.usageUserFingerprint = user
+            return .init(reading: reading, now: reading.fetchedAt, failed: false, refreshing: false)
+        }
+        func reopened(_ file: URL, for display: QuotaDisplay) -> UsageResets {
+            let store = UsageResets(file: file)
+            store.received(display.reading!, generation: store.readGeneration())
+            return store
+        }
+        let file = directory.appendingPathComponent("shared-workspace.json")
+        let first = display("first")
+        let store = reopened(file, for: first)
+        store.prepare(first)
+        precondition(store.begin(display("second")) == nil && store.phase == .ready, "The user changed after review")
+        store.prepare(first)
+        let attempt = try require(store.begin(first))
+        precondition(attempt.creditID == "A" && attempt.userFingerprint == "first")
+        store.finish(.unknown, reading: first.reading)
+        for (user, notice) in [("second", "original Codex account"), (nil, "verify the account")] {
+            let other = display(user)
+            let pending = reopened(file, for: other)
+            precondition(pending.phase == .uncertain && !pending.canPrepare(other) && !pending.canReviewRecovery(other))
+            pending.prepare(other)
+            precondition(pending.begin(other) == nil && pending.notice?.contains(notice) == true)
+        }
+        let returned = reopened(file, for: first)
+        precondition(returned.notice?.contains("unconfirmed") == true)
+        returned.prepare(first)
+        precondition(returned.begin(first) == attempt, "The same request must be retried after its owner returns")
+        // The outcome belongs to the person who asked for it.
+        returned.finish(.noCredit, reading: first.reading)
+        precondition(returned.notice != nil)
+        returned.received(display("second").reading!, generation: returned.readGeneration())
+        precondition(returned.notice == nil)
+
+        // QuotaBar 1.9.9 saved no user, so its request can still be checked by anyone in that workspace.
+        let saved = directory.appendingPathComponent("saved-by-1.9.9.json")
+        let key = UUID()
+        let record: [String: Any] = [
+            "key": key.uuidString, "creditID": "A", "accountFingerprint": reading.resetAccountFingerprint!,
+            "startingCount": 2,
+        ]
+        try JSONSerialization.data(withJSONObject: record).write(to: saved)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: saved.path)
+        for user in ["first", nil] {
+            let current = display(user)
+            let old = reopened(saved, for: current)
+            precondition(old.isRetry && old.canPrepare(current))
+            old.prepare(current)
+            let retry = try require(old.begin(current))
+            precondition(retry.key == key && retry.userFingerprint == nil)
+            old.finish(.unknown, reading: current.reading)
+        }
+        print("Only the person who asked for a named reset can retry it, and 1.9.9 requests stay readable.")
     }
 }
