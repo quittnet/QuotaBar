@@ -7,7 +7,7 @@
 
 **Install on Apple Silicon Macs running macOS 14 or later.** Download **QuotaBar-macOS.zip**, unzip it, move **QuotaBar.app** to Applications, and try opening it once. That first attempt makes the approval option appear if Gatekeeper blocks the app. [Download the latest public Mac build](https://github.com/quittnet/QuotaBar/releases/latest)
 
-**QuotaBar 1.9.9 (50)** improves cleanup after quota checks and on quit, fixes duplicate Codex token counts, and keeps Claude history and limits on the same profile. The dropdown separates current usage from the forecast, labels saved limits offline, and scrolls on shorter screens. Preview your badge in **Settings → Menu Bar** and check provider setup in **Settings → More**. To update, open **Settings → More → Check for Updates…**. To check the installed version, select QuotaBar.app in Finder and press ⌘I.
+**QuotaBar 1.9.10 (51)** shows Codex tokens for your whole account in one history, covering every device and environment. **Details** now leads with a 30-day total and a daily chart you can read with the pointer, keyboard, or VoiceOver. If OpenAI hasn’t reported today yet, sessions on this Mac fill it in, and ≈ marks the totals that include them. To update, open **Settings → More → Check for Updates…**. To check the installed version, select QuotaBar.app in Finder and press ⌘I.
 
 The downloadable app uses an ad hoc signature and hasn’t been notarized by Apple. If the alert says the app **will damage your computer**, stop and follow Apple’s guidance. [Apple’s guide to opening Mac apps safely](https://support.apple.com/en-us/102445)
 
