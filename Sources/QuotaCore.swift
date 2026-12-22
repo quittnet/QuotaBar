@@ -282,6 +282,12 @@ enum QuotaSource: Sendable {
                 do { try save() } catch { return .notSaved }
                 // A transport failure after attempting to write can leave the outcome unknown.
                 mayHaveSentClaim = true
+                // A slow answer about who is signed in can arrive with the outcome, whatever that is.
+                defer {
+                    if identity == nil, let late = transport.lateIdentity {
+                        account = CodexAccount(workspace: workspace, identity: late)
+                    }
+                }
                 try transport.send(payload)
                 let response: ResetClaimResponse = try transport.receive(id: request.id)
                 return response.result

@@ -752,6 +752,14 @@ enum CoreChecks {
             try claim(
                 scenario, expected: .unknown, creditID: originalCredit, identity: workspace, confirms: workspaceOnly)
         }
+        // Its sign-in answer can be slow, and still names whoever is there now.
+        for (scenario, expected) in [("lateLookupReset", .reset), ("lateLookupResetDropped", .unknown)]
+            as [(String, QuotaResetClaimResult)]
+        {
+            try claim(
+                scenario, expected: expected, creditID: originalCredit, identity: workspace,
+                confirms: .init(workspace: workspace, user: otherUsageUser))
+        }
         try claim("methodNotFound", expected: .unavailable, creditID: originalCredit, identity: workspace)
         try claim("unsupported", expected: .unavailable, creditID: originalCredit, identity: workspace)
         try claim(
@@ -960,6 +968,10 @@ enum CoreChecks {
                 }
             case "account/rateLimitResetCredit/consume":
                 switch scenario {
+                case "lateLookupReset", "lateLookupResetDropped":
+                    try reply(#"{"id":\#(lookups[0]),"result":{"account":{"type":"chatgpt"},"userId":"other-user"}}"#)
+                    if scenario == "lateLookupResetDropped" { return }
+                    try reply(#"{"id":4,"result":{"outcome":"reset"}}"#)
                 case "drop": return
                 case "stall": break
                 case "ignoresTermination":
