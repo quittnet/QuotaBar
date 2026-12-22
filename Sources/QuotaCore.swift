@@ -23,6 +23,8 @@ struct QuotaReading: Sendable {
     let resetAccountFingerprint: String?
     let resetCountOnlyFingerprint: String?
     var accountUsage: CodexAccountUsage?
+    /// The user behind a report kept from an earlier reading.
+    private var keptUsageUser: String?
 
     init(
         fetchedAt: Date,
@@ -46,12 +48,12 @@ struct QuotaReading: Sendable {
         guard accountUsage == nil, let previous, let account = resetAccountFingerprint,
             account == previous.resetAccountFingerprint
         else { return self }
-        // Two people can share a workspace.
-        if let user = resetCountOnlyFingerprint, let other = previous.resetCountOnlyFingerprint, user != other {
-            return self
-        }
+        // Two people can share a workspace. Remember whose report this is, even if one reading has no user.
+        let owner = previous.keptUsageUser ?? previous.resetCountOnlyFingerprint
+        if let user = resetCountOnlyFingerprint, user != owner { return self }
         var reading = self
         reading.accountUsage = previous.accountUsage
+        reading.keptUsageUser = owner
         return reading
     }
 }

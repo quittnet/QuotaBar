@@ -36,16 +36,19 @@ struct CodexAccountUsage: Decodable, Sendable {
         counts[Day.key(for: now, in: timeZone)]
     }
 
-    /// Fills days OpenAI has not reported with this Mac's counts. The account total already includes this Mac,
-    /// so the two are never added together. Today keeps the larger count because its report can still be growing.
+    /// Fills the days after OpenAI's latest report with this Mac's counts. The account total already includes this
+    /// Mac, so the two are never added together. Today keeps the larger count because its report can still be growing.
+    /// Earlier gaps stay empty: OpenAI's days can start at another hour, so a later report may already hold that use.
     func filled(
         fromThisMac local: [(date: Date, tokens: Int64)], now: Date, timeZone: TimeZone = .current
     ) -> CodexAccountUsage {
         let today = Day.key(for: now, in: timeZone)
+        let latest = latestDay?.date ?? .distantPast
         var counts = counts
         var filled: Set<Date> = []
         for day in local {
             let date = Day.key(for: day.date, in: timeZone)
+            guard date >= latest else { continue }
             let isToday = date == today
             if let reported = counts[date] {
                 guard isToday, day.tokens > reported else { continue }

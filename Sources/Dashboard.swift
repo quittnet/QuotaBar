@@ -494,7 +494,8 @@ struct Dashboard: View {
             if let usage {
                 CodexAccountHistory(
                     usage: usage, today: CodexAccountUsage.Day.key(for: display.now, in: .current),
-                    selectedEnd: codexHistoryEnd, selectEnd: selectCodexHistoryEnd
+                    localPartial: tokens?.partial == true, selectedEnd: codexHistoryEnd,
+                    selectEnd: selectCodexHistoryEnd
                 )
                 .id(codexHistoryVisit)
                 .padding(.top, 3)

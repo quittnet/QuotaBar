@@ -586,11 +586,11 @@ struct QuotaLogicChecks {
             for (date, count) in [("2026-09-01", 900), ("2026-09-03", 400), ("2026-09-04", 0)] as [(String, Int64)] {
                 precondition(day(combined, date).tokens == count && !day(combined, date).thisMacOnly, zone + date)
             }
-            precondition(day(combined, "2026-09-02").tokens == 30 && day(combined, "2026-09-02").thisMacOnly)
+            precondition(day(combined, "2026-09-02").tokens == nil, "A later report may already hold this use.")
             precondition(day(combined, "2026-09-05").tokens == nil, "An idle Mac must not turn no report into zero.")
             precondition(day(combined, "2026-09-06").tokens == 7 && day(combined, "2026-09-06").thisMacOnly)
             precondition(combined.periods.count == 1 && combined.periods[0].end == key("2026-09-06"))
-            precondition(combined.periods[0].month.tokens == 1337 && combined.periods[0].month.reported == 5)
+            precondition(combined.periods[0].month.tokens == 1307 && combined.periods[0].month.reported == 4)
             precondition(combined.lifetimeTokens == 5000 && combined.peakDailyTokens == 900)
             precondition(combined.peakDate == key("2026-09-01"))
             precondition(combined.tokens(on: local("2026-09-06"), timeZone: timeZone) == 7)
@@ -602,6 +602,14 @@ struct QuotaLogicChecks {
                 precondition(day(today, "2026-09-06").tokens == expected, zone)
                 precondition(day(today, "2026-09-06").thisMacOnly == local, zone)
             }
+            // One evening west of Greenwich can already be in tomorrow's report. Don't count it under today as well.
+            let ahead = fill(try report([("2026-09-07", 100)]), [("2026-09-06", 100)], now: "2026-09-06")
+            precondition(ahead.periods[0].month.tokens == 100 && day(ahead, "2026-09-06").tokens == nil)
+            let behind = fill(
+                try report([("2026-09-03", 9)]), [("2026-09-04", 1), ("2026-09-05", 2), ("2026-09-06", 3)],
+                now: "2026-09-06")
+            precondition(
+                behind.periods[0].month.tokens == 15 && behind.periods[0].days.suffix(3).allSatisfy(\.thisMacOnly))
             let quiet = fill(usage, [("2026-09-06", 0)], now: "2026-09-06")
             precondition(day(quiet, "2026-09-06").tokens == 0 && day(quiet, "2026-09-06").thisMacOnly)
             let record = fill(usage, [("2026-09-06", 901)], now: "2026-09-06")
@@ -675,6 +683,10 @@ struct QuotaLogicChecks {
         precondition(kept(reading(nil, account: nil), reading(earlier, account: nil)) == nil)
         precondition(kept(reading(nil, user: "u"), reading(earlier, user: "v")) == nil)
         precondition(kept(reading(nil, user: "u"), reading(earlier, user: "u")) == 89)
+        precondition(kept(reading(nil, user: "u"), reading(earlier)) == nil, "An unknown owner may be someone else.")
+        // The owner must survive a reading that couldn't name its user.
+        let unnamed = reading(nil).keepingAccountUsage(from: reading(earlier, user: "v"))
+        precondition(kept(reading(nil, user: "u"), unnamed) == nil && kept(reading(nil, user: "v"), unnamed) == 89)
         print("Codex combined account and local days without double counting, across time zones and missed reports.")
     }
 

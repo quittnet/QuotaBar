@@ -4,6 +4,8 @@ import SwiftUI
 struct CodexAccountHistory: View {
     let usage: CodexAccountUsage
     let today: Date
+    /// This Mac's scan skipped some records, so the days it fills can be low.
+    let localPartial: Bool
     let selectedEnd: Date?
     let selectEnd: @MainActor (Date?) -> Void
     @LocalState private var selectedDay: Date?
@@ -21,6 +23,12 @@ struct CodexAccountHistory: View {
                 ) {}
             }
             HistoryStatGrid(stats: stats)
+            if localPartial, usage.periods.first?.days.contains(where: \.thisMacOnly) == true {
+                Text("* Partial. Some records on this Mac couldn’t be read.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("account-local-partial")
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Codex tokens")
@@ -30,7 +38,8 @@ struct CodexAccountHistory: View {
     private func overview(_ period: CodexAccountUsage.Period, index: Int) -> some View {
         let total = period.month
         let end = CodexAccountUsage.Day.label(for: period.end)
-        let title = coverage(total) ?? (index == 0 ? "Last 30 days" : "30 days")
+        let title =
+            coverage(total) ?? (period.end == today ? "Last 30 days" : "30 days to " + shortLabel(period.end))
         return HistoryOverview(
             title: title, value: amount(total, format: { $0.formatted(.number) }),
             unit: total.tokens == nil ? nil : total.tokens == 1 ? "token" : "tokens",
@@ -41,7 +50,8 @@ struct CodexAccountHistory: View {
             provider: .codex,
             days: period.days.map {
                 HistoryDay(
-                    date: $0.date, tokens: $0.tokens, label: $0.label + ($0.thisMacOnly ? " · this Mac so far" : ""))
+                    date: $0.date, tokens: $0.tokens,
+                    label: $0.label + ($0.thisMacOnly ? " · this Mac so far" + (localPartial ? "*" : "") : ""))
             },
             firstDayLabel: shortLabel(period.start),
             lastDayLabel: period.end == today ? "Today" : shortLabel(period.end),
@@ -90,7 +100,8 @@ struct CodexAccountHistory: View {
             let end = CodexAccountUsage.Day.label(for: period.end)
             stats.append(
                 HistoryStat(
-                    label: coverage(week) ?? (index == 0 ? "Last 7 days" : "7 days to " + shortLabel(period.end)),
+                    label: coverage(week)
+                        ?? (period.end == today ? "Last 7 days" : "7 days to " + shortLabel(period.end)),
                     value: amount(week, format: { HistoryText.compact($0) }),
                     spokenLabel: (coverage(week) ?? "7 days") + ", through " + end,
                     spokenValue: amount(week, format: HistoryText.tokens), identifier: "account-total-7",
@@ -132,9 +143,11 @@ struct CodexAccountHistory: View {
                 identifier: "account-today", help: "OpenAI hasn’t reported today yet.")
         }
         let exact = HistoryText.tokens(tokens)
+        let partial = day.thisMacOnly && localPartial
         return HistoryStat(
-            label: "Today", value: HistoryText.compact(tokens), spokenLabel: "Today",
-            spokenValue: exact + (day.thisMacOnly ? ", this Mac so far" : ""), identifier: "account-today",
+            label: "Today", value: HistoryText.compact(tokens) + (partial ? "*" : ""), spokenLabel: "Today",
+            spokenValue: exact + (day.thisMacOnly ? ", this Mac so far" : "") + (partial ? ", partial" : ""),
+            identifier: "account-today",
             help: exact
                 + (day.thisMacOnly ? " on this Mac so far. Other devices appear once OpenAI reports today." : ""))
     }
