@@ -28,11 +28,11 @@ struct HelpView: View {
             )
             entry(
                 "Pace forecast",
-                "The solid bar shows your current percentage. The tick estimates where it will be at reset if your pace holds. You can turn off Pace Forecast in Settings."
+                "The solid bar shows your current percentage. The tick and the text beside the countdown estimate where it will be at reset if your pace holds. You can turn off Pace Forecast in Settings."
             )
             entry(
                 "Providers and tokens",
-                "In Settings, choose Daily usage to show today’s tokens, estimated spend, or both. Expand Details for local history and reset controls."
+                "Details → Tokens shows your whole Codex account, as reported by OpenAI. This Mac’s sessions fill in days not reported yet. Point at a bar to read that day, or at a rounded figure for the exact count. Claude tokens and all spend come from this Mac. Settings → Daily usage controls the line under each provider."
             )
             entry(
                 "Resets",

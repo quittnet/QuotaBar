@@ -16,6 +16,7 @@ struct QuotaLogicChecks {
         checkTokenSpendSetting()
         checkDropdownAppearanceSetting()
         checkDailyUsageSetting()
+        try checkCombinedCodexUsage()
         try await checkCLIChoiceOrdering()
         try await checkTransientRetryAfterPermanentFailure()
         try await checkNodeSetupFailure()
@@ -23,6 +24,7 @@ struct QuotaLogicChecks {
         try await checkStaleWindowReset()
         try await checkVisibleHistoryReaders()
         checkRefreshCountdownSchedule()
+        checkHistoryText()
         checkResetCountdownSchedule()
         checkDailyUsage()
         try await checkInitialResetReadFailure()
@@ -540,6 +542,171 @@ struct QuotaLogicChecks {
             precondition(launch().makePanel().dailyUsageMode == mode)
         }
         print("Daily usage preserves the previous beta selection and saves all four modes independently of Details.")
+    }
+
+    /// Codex shows one history: OpenAI's report, with this Mac filling the days it doesn't cover yet.
+    static func checkCombinedCodexUsage() throws {
+        func report(_ days: [(String, Int64)], peak: Int64? = 900) throws -> CodexAccountUsage {
+            let buckets = days.map { #"{"startDate":"\#($0.0)","tokens":\#($0.1)}"# }.joined(separator: ",")
+            let peak = peak.map(String.init) ?? "null"
+            return try JSONDecoder().decode(
+                CodexAccountUsage.self,
+                from: Data(
+                    #"{"summary":{"lifetimeTokens":5000,"peakDailyTokens":\#(peak)},"dailyUsageBuckets":[\#(buckets)]}"#
+                        .utf8))
+        }
+        let instant = ISO8601DateFormatter()
+        for zone in ["GMT", "America/New_York", "America/Santiago", "Pacific/Kiritimati"] {
+            let timeZone = TimeZone(identifier: zone)!
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            // Noon keeps the intended local date in every zone, including the days Santiago changes its clocks.
+            func local(_ day: String) -> Date {
+                let parts = day.split(separator: "-").map { Int($0)! }
+                return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12))!
+            }
+            func key(_ day: String) -> Date { instant.date(from: day + "T00:00:00Z")! }
+            func fill(_ usage: CodexAccountUsage, _ days: [(String, Int64)], now: String) -> CodexAccountUsage {
+                usage.filled(
+                    fromThisMac: days.map { (calendar.startOfDay(for: local($0.0)), $0.1) }, now: local(now),
+                    timeZone: timeZone)
+            }
+            func day(_ usage: CodexAccountUsage, _ date: String) -> CodexAccountUsage.Day {
+                usage.periods.flatMap(\.days).first { $0.date == key(date) }!
+            }
+
+            let usage = try report([("2026-09-01", 900), ("2026-09-03", 400), ("2026-09-04", 0)])
+            let combined = fill(
+                usage,
+                [
+                    ("2026-09-01", 50), ("2026-09-02", 30), ("2026-09-03", 700), ("2026-09-04", 20),
+                    ("2026-09-05", 0), ("2026-09-06", 7),
+                ], now: "2026-09-06")
+            // A reported day already includes this Mac. It is never added to, or replaced by, the local count.
+            for (date, count) in [("2026-09-01", 900), ("2026-09-03", 400), ("2026-09-04", 0)] as [(String, Int64)] {
+                precondition(day(combined, date).tokens == count && !day(combined, date).thisMacOnly, zone + date)
+            }
+            precondition(day(combined, "2026-09-02").tokens == nil, "A later report may already hold this use.")
+            precondition(day(combined, "2026-09-05").tokens == nil, "An idle Mac must not turn no report into zero.")
+            precondition(day(combined, "2026-09-06").tokens == 7 && day(combined, "2026-09-06").thisMacOnly)
+            precondition(combined.periods.count == 1 && combined.periods[0].end == key("2026-09-06"))
+            precondition(combined.periods[0].month.tokens == 1307 && combined.periods[0].month.reported == 4)
+            precondition(combined.lifetimeTokens == 5000 && combined.peakDailyTokens == 900)
+            precondition(combined.peakDate == key("2026-09-01"))
+            precondition(combined.tokens(on: local("2026-09-06"), timeZone: timeZone) == 7)
+            precondition(usage.tokens(on: local("2026-09-06"), timeZone: timeZone) == nil)
+
+            // Today's report can still be growing, so the larger count wins without adding the two.
+            for (mac, expected, local) in [(6, 6, true), (5, 5, false), (4, 5, false)] as [(Int64, Int64, Bool)] {
+                let today = fill(try report([("2026-09-06", 5)]), [("2026-09-06", mac)], now: "2026-09-06")
+                precondition(day(today, "2026-09-06").tokens == expected, zone)
+                precondition(day(today, "2026-09-06").thisMacOnly == local, zone)
+            }
+            // One evening west of Greenwich can already be in tomorrow's report. Don't count it under today as well.
+            let ahead = fill(try report([("2026-09-07", 100)]), [("2026-09-06", 100)], now: "2026-09-06")
+            precondition(ahead.periods[0].month.tokens == 100 && day(ahead, "2026-09-06").tokens == nil)
+            let behind = fill(
+                try report([("2026-09-03", 9)]), [("2026-09-04", 1), ("2026-09-05", 2), ("2026-09-06", 3)],
+                now: "2026-09-06")
+            precondition(
+                behind.periods[0].month.tokens == 15 && behind.periods[0].days.suffix(3).allSatisfy(\.thisMacOnly))
+            let quiet = fill(usage, [("2026-09-06", 0)], now: "2026-09-06")
+            precondition(day(quiet, "2026-09-06").tokens == 0 && day(quiet, "2026-09-06").thisMacOnly)
+            let record = fill(usage, [("2026-09-06", 901)], now: "2026-09-06")
+            precondition(record.peakDailyTokens == 901 && record.peakDate == key("2026-09-06"))
+            let noPeak = fill(try report([("2026-09-01", 9)], peak: nil), [("2026-09-06", 901)], now: "2026-09-06")
+            precondition(noPeak.peakDailyTokens == nil && noPeak.peakDate == nil)
+            // A page that ends today can sit above older reports without repeating or losing a day.
+            let old = fill(try report([("2026-04-30", 3), ("2026-03-31", 4)]), [("2026-09-06", 7)], now: "2026-09-06")
+            precondition(old.periods.map(\.end) == ["2026-09-06", "2026-04-30", "2026-03-31"].map(key))
+            precondition(old.periods.compactMap(\.month.tokens) == [7, 3, 4])
+        }
+
+        let now = Date()
+        let calendar = Calendar.current
+        let today = CodexAccountUsage.Day.key(for: now, in: .current)
+        let format = Date.ISO8601FormatStyle().year().month().day()
+        func reading(_ usage: CodexAccountUsage?, account: String? = "a", user: String? = nil) -> QuotaReading {
+            var reading = QuotaReading(
+                fetchedAt: now, windows: [], resetAccountFingerprint: account, resetCountOnlyFingerprint: user)
+            reading.accountUsage = usage
+            return reading
+        }
+        func row(_ usage: CodexAccountUsage?, _ totals: TokenTotals?, counting: Bool = false) -> Dashboard.Summary {
+            Dashboard.Summary(
+                display: QuotaDisplay(reading: reading(usage), now: now, failed: false, refreshing: false),
+                failure: nil, missingCLI: false, tokens: totals, countingTokens: counting)
+        }
+        var totals = TokenTotals(allTime: 100, month: 90, week: 13, yesterday: 8, today: 5, partial: true)
+        totals.spend.today.add(0.12)
+        totals.recentDays = [
+            TokenDay(date: calendar.startOfDay(for: calendar.date(byAdding: .day, value: -1, to: now)!), tokens: 8),
+            TokenDay(date: calendar.startOfDay(for: now), tokens: 5),
+        ]
+        let earlier = try report([(format.format(today - 86_400), 89)])
+        let current = try report([(format.format(today), 89)])
+        let spend = row(nil, totals).dailyUsage(mode: .spend)!
+        precondition(row(earlier, totals).dailyUsage(mode: .tokens) == "5 tokens (partial)")
+        precondition(row(current, totals).dailyUsage(mode: .tokens) == "89 tokens")
+        precondition(row(current, totals).dailyUsage(mode: .both) == "89 tokens · " + spend)
+        precondition(row(current, totals).dailyUsage(mode: .spend) == spend)
+        precondition(row(current, nil, counting: true).dailyUsage(mode: .tokens) == "89 tokens")
+        precondition(row(earlier, nil, counting: true).dailyUsage(mode: .tokens) == "Counting…")
+        precondition(row(current, nil).dailyUsage(mode: .spend) == "Spend unavailable")
+        precondition(row(current, nil).dailyUsage(mode: .both) == "89 tokens · Spend unavailable")
+        precondition(row(earlier, totals).codexUsage?.periods[0].month.tokens == 94)
+        precondition(row(earlier, nil).codexUsage?.periods[0].month.tokens == 89)
+        precondition(row(nil, totals).codexUsage == nil)
+        // A report without daily counts leaves local history in place, or shows its lifetime when there is none.
+        let undated = try report([])
+        precondition(row(undated, totals).codexUsage == nil)
+        precondition(row(undated, nil).codexUsage?.lifetimeTokens == 5000)
+
+        for (display, shown) in [
+            (QuotaDisplay(reading: reading(earlier), now: now, failed: true, refreshing: false), true),
+            (QuotaDisplay(reading: reading(earlier), now: now + 86_400, failed: false, refreshing: false), true),
+            (QuotaDisplay(reading: reading(earlier), now: now - 1, failed: false, refreshing: false), false),
+            (QuotaDisplay(reading: nil, now: now, failed: false, refreshing: false), false),
+            (
+                QuotaDisplay(reading: reading(earlier), now: now, failed: false, refreshing: false, provider: .claude),
+                false
+            ),
+        ] { precondition((display.accountUsage != nil) == shown) }
+
+        func kept(_ next: QuotaReading, _ previous: QuotaReading?) -> Int64? {
+            next.keepingAccountUsage(from: previous).accountUsage?.latestDay?.tokens
+        }
+        precondition(kept(reading(nil), reading(earlier)) == 89, "One missed report must not drop the history.")
+        let newer = try report([("2026-01-01", 1)])
+        precondition(kept(reading(newer), reading(earlier)) == 1)
+        precondition(kept(reading(nil), nil) == nil && kept(reading(nil, account: "b"), reading(earlier)) == nil)
+        precondition(kept(reading(nil, account: nil), reading(earlier, account: nil)) == nil)
+        precondition(kept(reading(nil, user: "u"), reading(earlier, user: "v")) == nil)
+        precondition(kept(reading(nil, user: "u"), reading(earlier, user: "u")) == 89)
+        precondition(kept(reading(nil, user: "u"), reading(earlier)) == nil, "An unknown owner may be someone else.")
+        // The owner must survive a reading that couldn't name its user.
+        let unnamed = reading(nil).keepingAccountUsage(from: reading(earlier, user: "v"))
+        precondition(kept(reading(nil, user: "u"), unnamed) == nil && kept(reading(nil, user: "v"), unnamed) == 89)
+        print("Codex combined account and local days without double counting, across time zones and missed reports.")
+    }
+
+    static func checkHistoryText() {
+        let locale = Locale(identifier: "en_US")
+        for (count, text) in [
+            (0, "0"), (9_999, "9,999"), (10_000, "10K"), (12_345, "12.3K"), (999_999, "1M"),
+            (613_987_553, "614M"), (4_052_100_000, "4.05B"), (23_456_789_012, "23.5B"),
+        ] as [(Int64, String)] {
+            precondition(HistoryText.compact(count, locale: locale) == text, HistoryText.compact(count, locale: locale))
+        }
+        precondition(HistoryText.compact(.max, locale: locale).count <= 12)
+        precondition(HistoryText.tokens(1) == "1 token" && HistoryText.tokens(0) == "0 tokens")
+        let day = ISO8601DateFormatter().date(from: "2026-01-15T00:00:00Z")!
+        let nextYear = ISO8601DateFormatter().date(from: "2027-01-15T00:00:00Z")!
+        let full = CodexAccountUsage.Day.label(for: day)
+        let short = CodexAccountUsage.Day.label(for: day, omittingYearOf: day)
+        precondition(full.contains("2026") && !short.contains("2026") && short.contains("15"))
+        precondition(CodexAccountUsage.Day.label(for: day, omittingYearOf: nextYear) == full)
+        print("History figures kept short labels, exact amounts and unambiguous years.")
     }
 
     static func checkDailyUsage() {

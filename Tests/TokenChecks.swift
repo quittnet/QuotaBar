@@ -7,6 +7,7 @@ struct TokenChecks {
     static func main() throws {
         TokenPricingChecks.run()
         try slicedChunks()
+        recentDays()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -50,7 +51,7 @@ struct TokenChecks {
         try (transitionRows.joined(separator: "\n") + "\n").write(to: transitionLog, atomically: true, encoding: .utf8)
         try expect(
             transitionHistory, now: transitionDay, all: 18, month: 18, week: 7, today: 0,
-            peak: TokenPeakDay(date: ISO8601DateFormatter().date(from: "2024-08-10T04:00:00Z")!, tokens: 11))
+            peak: TokenDay(date: ISO8601DateFormatter().date(from: "2024-08-10T04:00:00Z")!, tokens: 11))
         try FileManager.default.removeItem(at: transitionLog)
 
         let parent = sessions.appendingPathComponent("rollout-parent.jsonl")
@@ -442,7 +443,7 @@ struct TokenChecks {
     private static func expect(
         _ history: TokenHistory, now: Date,
         all: Int64, month: Int64, week: Int64, yesterday: Int64 = 0, today: Int64, partial: Bool = false,
-        retained: Bool = true, undated: Bool = false, peak: TokenPeakDay? = nil,
+        retained: Bool = true, undated: Bool = false, peak: TokenDay? = nil,
         line: UInt = #line
     ) throws {
         func unpriced(_ tokens: Int64) -> TokenSpendAmount {
@@ -457,14 +458,45 @@ struct TokenChecks {
         let expectedPeak =
             peak
             ?? (recentPeak > 0
-                ? TokenPeakDay(date: ISO8601DateFormatter().date(from: peakDate)!, tokens: recentPeak) : nil)
+                ? TokenDay(date: ISO8601DateFormatter().date(from: peakDate)!, tokens: recentPeak) : nil)
         let expected = TokenTotals(
             allTime: all, month: month, week: week, yesterday: yesterday, today: today, partial: partial,
             hasRetainedUsage: retained,
             spend: TokenSpendTotals(
                 allTime: unpriced(all), month: unpriced(month), week: unpriced(week),
-                yesterday: unpriced(yesterday), today: unpriced(today)), peakDay: expectedPeak)
+                yesterday: unpriced(yesterday), today: unpriced(today)), peakDay: expectedPeak,
+            recentDays: actual.recentDays)
         precondition(actual == expected, "Line \(line), expected \(expected) and received \(actual)")
+        let days = actual.recentDays.map(\.tokens)
+        precondition(days.count == (retained ? 30 : 0), "Line \(line), received \(days.count) days")
+        // Records with uncertain dates count toward a period without belonging to one day.
+        guard !partial, retained else { return }
+        precondition(
+            days.reduce(0, +) == month && days.suffix(7).reduce(0, +) == week
+                && days[28] == yesterday && days[29] == today, "Line \(line), received \(days)")
+    }
+
+    /// Clock changes must neither skip nor repeat a day, including where midnight itself does not exist.
+    private static func recentDays() {
+        for (zone, date) in [
+            ("America/New_York", "2026-03-20T16:00:00Z"), ("America/New_York", "2026-11-18T17:00:00Z"),
+            ("America/Santiago", "2026-09-20T16:00:00Z"), ("GMT", "2027-01-05T12:00:00Z"),
+        ] {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: zone)!
+            let now = ISO8601DateFormatter().date(from: date)!
+            var history = TokenTotalsAccumulator(now: now, calendar: calendar, partial: false)
+            for age in 0..<40 {
+                let noon = calendar.date(
+                    bySettingHour: 12, minute: 0, second: 0,
+                    of: calendar.date(byAdding: .day, value: -age, to: now)!)!
+                history.add(Int64(age + 1), date: min(noon, now), usd: nil)
+            }
+            let totals = history.totals()
+            precondition(totals.recentDays.map(\.tokens) == (1...30).reversed().map(Int64.init), zone)
+            precondition(totals.recentDays.allSatisfy { calendar.startOfDay(for: $0.date) == $0.date }, zone)
+            precondition(totals.recentDays.reduce(0) { $0 + $1.tokens } == totals.month, zone)
+        }
     }
 
     private static func metadata(_ id: String, parent: String? = nil, inheritedUntil: Int = 0) -> String {
@@ -621,7 +653,7 @@ struct TokenChecks {
         let afterMove = TokenHistory(home: root, cacheURL: cache, calendar: utc) { bytes += $0 }
         let moved = try afterMove.read(now: now)
         verify(moved, yesterday: 0, today: 20)
-        precondition(moved.peakDay == TokenPeakDay(date: utc.startOfDay(for: now), tokens: 20))
+        precondition(moved.peakDay == TokenDay(date: utc.startOfDay(for: now), tokens: 20))
         precondition(bytes == 0, "A warm checkpoint must rebucket when the timezone changes")
 
         try write([native(10, at: today), sample(10, 10, at: today)])
@@ -640,10 +672,10 @@ struct TokenChecks {
         let tied = try history.read(now: now)
         precondition(tied.allTime == 20 && tied.yesterday == 10 && tied.today == 0 && tied.partial)
         precondition(tied.week == 20 && tied.month == 20)
-        let provenDay = TokenPeakDay(date: ISO8601DateFormatter().date(from: "2026-11-17T05:00:00Z")!, tokens: 10)
+        let provenDay = TokenDay(date: ISO8601DateFormatter().date(from: "2026-11-17T05:00:00Z")!, tokens: 10)
         precondition(tied.peakDay == provenDay)
         let rebucketed = try afterMove.read(now: now)
-        precondition(rebucketed.peakDay == TokenPeakDay(date: utc.startOfDay(for: now), tokens: 20))
+        precondition(rebucketed.peakDay == TokenDay(date: utc.startOfDay(for: now), tokens: 20))
         precondition(tied.spend.allTime.partial && abs(tied.spend.allTime.usd - 0.00008) < 1e-14)
 
         try write([sample(10, 10, at: yesterday), native(10, at: yesterday), sample(20, 10, at: today)])
@@ -663,7 +695,7 @@ struct TokenChecks {
             try write(first)
             try (second.joined(separator: "\n") + "\n").write(to: copy, atomically: true, encoding: .utf8)
             let reconciled = try history.read(now: now)
-            precondition(reconciled.peakDay == TokenPeakDay(date: provenDay.date, tokens: 20))
+            precondition(reconciled.peakDay == TokenDay(date: provenDay.date, tokens: 20))
             precondition(reconciled.yesterday == 20 && reconciled.today == 0 && reconciled.allTime == 20)
         }
         try FileManager.default.removeItem(at: copy)

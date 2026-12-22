@@ -13,6 +13,13 @@ enum CoreChecks {
         }
         if CommandLine.arguments.contains("--live") {
             let reading = try QuotaSource.read()
+            if let usage = reading.accountUsage {
+                print(
+                    "Codex account tokens available. Reported dates: \(usage.periods.flatMap(\.days).compactMap(\.tokens).count)"
+                )
+            } else {
+                print("Codex account tokens unavailable.")
+            }
             for window in reading.windows {
                 let activeReset = window.resetsAt.map { $0 > reading.fetchedAt } ?? false
                 print(
@@ -357,8 +364,69 @@ enum CoreChecks {
             precondition(nonspecific?.availableCount == 2 && nonspecific?.canClaim(at: fetchedAt) == false)
         }
 
+        try checkAccountUsage()
         try checkClaims()
         print("Quota data checks passed")
+    }
+
+    private static func checkAccountUsage() throws {
+        func decode(_ json: String) throws -> CodexAccountUsage {
+            try JSONDecoder().decode(CodexAccountUsage.self, from: Data(json.utf8))
+        }
+        let summary = try decode(#"{"summary":{"lifetimeTokens":14000000000},"dailyUsageBuckets":null}"#)
+        precondition(summary.lifetimeTokens == 14_000_000_000 && summary.periods.isEmpty)
+        precondition(summary.periodIndex(containing: nil) == nil)
+        precondition(summary.peakDate == nil)
+        let streakOnly = try decode(#"{"summary":{"currentStreakDays":0,"longestStreakDays":16}}"#)
+        precondition(
+            streakOnly.periods.isEmpty && streakOnly.currentStreakDays == 0 && streakOnly.longestStreakDays == 16)
+        let rows = (1...31).reversed().map { index in
+            let date = String(format: "2026-03-%02d", index)
+            return #"{"startDate":"\#(date)","tokens":\#(index)}"#
+        }
+        let profile = try decode(
+            #"{"summary":{"peakDailyTokens":31,"currentStreakDays":7,"longestStreakDays":50},"dailyUsageBuckets":[\#(rows.joined(separator: ","))]}"#
+        )
+        precondition(profile.lifetimeTokens == nil && profile.peakDailyTokens == 31)
+        precondition(profile.currentStreakDays == 7 && profile.longestStreakDays == 50)
+        precondition(profile.periods.count == 2 && profile.periods[1].days.last?.tokens == 1)
+        let oldest = profile.periods[1]
+        precondition(oldest.month.reported == 1 && oldest.month.days == 30 && oldest.month.tokens == 1)
+        precondition(oldest.week.reported == 1 && oldest.week.days == 7 && oldest.week.tokens == 1)
+        precondition(profile.periods.flatMap(\.days).compactMap(\.tokens).sorted() == (1...31).map(Int64.init))
+        precondition(profile.periods[0].days.count == 30 && profile.periods[0].days.first?.tokens == 2)
+        precondition(
+            profile.peakDate == profile.periods[0].days.last?.date && profile.periods[0].days.last?.tokens == 31)
+        let newest = profile.periods[0]
+        precondition(newest.week.reported == 7 && newest.week.tokens == 196)
+        precondition(newest.month.reported == 30 && newest.month.tokens == 495)
+        precondition(profile.periodIndex(containing: nil) == 0)
+        precondition(profile.periodIndex(containing: oldest.end) == 1)
+        let sparse = try decode(
+            """
+            {"summary":{"peakDailyTokens":45},"dailyUsageBuckets":[
+              {"startDate":"2024-02-29","tokens":0},{"startDate":"2024-03-02","tokens":4}]}
+            """)
+        precondition(sparse.peakDate == nil)
+        precondition(sparse.periods[0].week.reported == 2 && sparse.periods[0].week.tokens == 4)
+        precondition(sparse.periods[0].month.reported == 2 && sparse.periods[0].month.tokens == 4)
+        precondition(sparse.periods[0].days.suffix(3).map(\.tokens) == [0, nil, 4])
+        let overflow = try decode(
+            #"{"summary":{},"dailyUsageBuckets":[\#(rows.joined(separator: ",")),{"startDate":"2026-04-01","tokens":9223372036854775807}]}"#
+        )
+        precondition(overflow.periods[0].week.tokens == nil && overflow.periods[0].month.tokens == nil)
+        precondition(overflow.periods[1].end != oldest.end && overflow.periodIndex(containing: oldest.end) == 1)
+        for invalid in [
+            #"{"summary":{},"dailyUsageBuckets":[]}"#, #"{"summary":{"lifetimeTokens":-1}}"#,
+            #"{"summary":{"lifetimeTokens":9223372036854775808}}"#,
+            #"{"summary":{},"dailyUsageBuckets":[{"startDate":"2026-02-29","tokens":1}]}"#,
+            #"{"summary":{},"dailyUsageBuckets":[{"startDate":"2026-01-01","tokens":-2}]}"#,
+            #"{"summary":{},"dailyUsageBuckets":[\#(rows[0]),\#(rows[0])]}"#,
+        ] {
+            let result = try? decode(invalid)
+            precondition(result == nil, "Invalid account profile accepted")
+        }
+        print("Account summaries, exact date ranges, gaps, overflow and malformed profiles passed.")
     }
 
     private static func checkClaims() throws {
@@ -394,6 +462,7 @@ enum CoreChecks {
             let methods = requests.compactMap { $0["method"] as? String }
             let expected =
                 ["initialize", "initialized", "account/rateLimits/read"] + (expectsUserRead ? ["account/read"] : [])
+                + (scenario == "quotaFinalEOF" ? [] : ["account/usage/read"])
             precondition(methods == expected)
             return reading
         }
@@ -422,6 +491,16 @@ enum CoreChecks {
         let finalReading = try read("quotaFinalEOF", expectsUserRead: false)
         precondition(finalReading.windows.map(\.used) == [37])
         let countOnly = try read("default", expectsUserRead: true)
+        precondition(countOnly.accountUsage?.lifetimeTokens == 12_345_678_901)
+        precondition(countOnly.accountUsage?.latestDay?.tokens == 123)
+        for scenario in ["usageUnsupported", "usageInvalid", "usageDropped", "usageStall"] {
+            let start = DispatchTime.now()
+            let reading = try read(scenario, expectsUserRead: true)
+            precondition(reading.accountUsage == nil && reading.windows.map(\.used) == [50])
+            precondition(reading.resetCountOnlyFingerprint == countOnly.resetCountOnlyFingerprint)
+            precondition(reading.resetCredits?.availableCount == 3)
+            precondition(DispatchTime.now() < start + .seconds(4), "Optional usage must have a short timeout")
+        }
         let otherUser = try read("otherUser", expectsUserRead: true)
         let noUser = try read("missingUser", expectsUserRead: true)
         let failedUserLookup = try read("userLookupFailed", expectsUserRead: true)
@@ -468,6 +547,7 @@ enum CoreChecks {
                 )
             }
             precondition(result == expected, "Expected \(expected) for \(scenario), got \(result)")
+            precondition(!requests.contains { $0["method"] as? String == "account/usage/read" })
             if scenario == "ignoresTermination" {
                 let childPID = requests.compactMap { $0["mockPID"] as? Int32 }.first!
                 precondition(kill(childPID, 0) == -1 && errno == ESRCH, "Timed-out mock server still alive")
@@ -597,6 +677,18 @@ enum CoreChecks {
                     let count = params?["excludeResetCreditDetails"] as? Bool == true ? 0 : 3
                     try reply(
                         #"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":50}},"accountId":"fixture-account","rateLimitResetCredits":{"availableCount":\#(count),"credits":null}}}"#
+                    )
+                }
+            case "account/usage/read":
+                precondition(request["id"] as? Int == 5 && (request["params"] as? [String: Any])?.isEmpty == true)
+                switch scenario {
+                case "usageUnsupported": try reply(#"{"id":5,"error":{"code":-32601}}"#)
+                case "usageInvalid": try reply(#"{"id":5,"result":{"summary":{"lifetimeTokens":-2}}}"#)
+                case "usageDropped": return
+                case "usageStall": break
+                default:
+                    try reply(
+                        #"{"id":5,"result":{"summary":{"lifetimeTokens":12345678901},"dailyUsageBuckets":[{"startDate":"2026-08-15","tokens":123}]}}"#
                     )
                 }
             case "account/read":

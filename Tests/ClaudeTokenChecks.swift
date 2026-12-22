@@ -666,8 +666,10 @@ struct ClaudeTokenChecks {
             hasRetainedUsage: retained,
             claudeStatsLifetime: stats, spend: actual.spend,
             peakDay: today > 0
-                ? TokenPeakDay(date: ISO8601DateFormatter().date(from: "2026-11-18T05:00:00Z")!, tokens: today) : nil
+                ? TokenDay(date: ISO8601DateFormatter().date(from: "2026-11-18T05:00:00Z")!, tokens: today) : nil,
+            recentDays: actual.recentDays
         )
+        checkRecentDays(actual, line: line)
         // Legacy fixtures all use an unknown model. Stats-only totals have no priced request data.
         for (period, tokens) in [
             (actual.spend.allTime, all), (actual.spend.month, month), (actual.spend.week, week),
@@ -676,6 +678,16 @@ struct ClaudeTokenChecks {
             precondition(!period.hasPricedUsage && period.usd == 0 && period.partial == (tokens > 0))
         }
         precondition(actual == expected, "Line \(line), expected \(expected) and received \(actual)")
+    }
+
+    /// The chart shows the same days as the 30-day total. Stats-only totals have no daily records.
+    private static func checkRecentDays(_ totals: TokenTotals, line: UInt) {
+        let days = totals.recentDays.map(\.tokens)
+        precondition(days.count == (totals.hasRetainedUsage ? 30 : 0), "Line \(line)")
+        guard !totals.partial, !days.isEmpty else { return }
+        precondition(
+            days.reduce(0, +) == totals.month && days.suffix(7).reduce(0, +) == totals.week
+                && days[28] == totals.yesterday && days[29] == totals.today, "Line \(line)")
     }
 
     private static func expectUnavailable(_ history: ClaudeTokenHistory, now: Date) throws {

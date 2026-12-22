@@ -17,7 +17,7 @@ struct TokenDayBoundaries {
     }
 }
 
-struct TokenPeakDay: Sendable, Equatable {
+struct TokenDay: Sendable, Equatable {
     let date: Date
     let tokens: Int64
 }
@@ -52,10 +52,24 @@ struct TokenDailyUsage {
         totals[interval.start] = cappedSum(totals[interval.start, default: 0], tokens, partial: &partial)
     }
 
-    var peak: TokenPeakDay? {
+    var peak: TokenDay? {
         totals.max { lhs, rhs in
             lhs.value == rhs.value ? lhs.key > rhs.key : lhs.value < rhs.value
-        }.map { TokenPeakDay(date: $0.key, tokens: $0.value) }
+        }.map { TokenDay(date: $0.key, tokens: $0.value) }
+    }
+
+    /// Every local day in the range, oldest first. A day without records counts as zero.
+    func days(from start: Date, through end: Date) -> [TokenDay] {
+        var days: [TokenDay] = []
+        var date = start
+        while date <= end {
+            days.append(TokenDay(date: date, tokens: totals[date, default: 0]))
+            guard let next = calendar.date(byAdding: .day, value: 1, to: date).map(calendar.startOfDay(for:)),
+                next > date
+            else { break }
+            date = next
+        }
+        return days
     }
 }
 
@@ -69,7 +83,9 @@ struct TokenTotals: Sendable, Equatable {
     var hasRetainedUsage: Bool = true
     var claudeStatsLifetime: Int64? = nil
     var spend = TokenSpendTotals()
-    var peakDay: TokenPeakDay? = nil
+    var peakDay: TokenDay? = nil
+    /// The 30 local days behind `month`, oldest first. Empty when only a lifetime count is available.
+    var recentDays: [TokenDay] = []
 }
 
 /// Both providers use the same local-day, overflow and uncertain-date accounting.
@@ -129,7 +145,8 @@ struct TokenTotalsAccumulator {
     func totals(stats: Int64? = nil) -> TokenTotals {
         TokenTotals(
             allTime: all, month: month, week: week, yesterday: yesterday, today: today,
-            partial: partial, hasRetainedUsage: retained, claudeStatsLifetime: stats, spend: spend, peakDay: daily.peak)
+            partial: partial, hasRetainedUsage: retained, claudeStatsLifetime: stats, spend: spend, peakDay: daily.peak,
+            recentDays: retained ? daily.days(from: days.month, through: days.today) : [])
     }
 }
 

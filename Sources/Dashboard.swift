@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 // Select the State property wrapper explicitly on command-line SDKs that also declare a State macro.
-private typealias LocalState<Value> = State<Value>
+typealias LocalState<Value> = State<Value>
 
 extension UsageProvider {
     var accentColor: NSColor {
@@ -68,6 +68,15 @@ struct Dashboard: View {
             }
         }
 
+        /// Codex's account report with this Mac filling the days it doesn't cover yet. Nil means use local history.
+        var codexUsage: CodexAccountUsage? {
+            guard let usage = display.accountUsage else { return nil }
+            guard let tokens, tokens.hasRetainedUsage else { return usage }
+            // Without daily counts there is nothing to fill, and local history says more than a lifetime total.
+            guard !usage.periods.isEmpty else { return nil }
+            return usage.filled(fromThisMac: tokens.recentDays.map { ($0.date, $0.tokens) }, now: display.now)
+        }
+
         func dailyUsage(mode: DailyUsageMode) -> String? {
             let unavailable: String
             switch mode {
@@ -76,12 +85,19 @@ struct Dashboard: View {
             case .spend: unavailable = "Spend unavailable"
             case .both: unavailable = "Usage unavailable"
             }
-            guard let tokens else { return countingTokens ? "Counting…" : unavailable }
-            guard tokens.hasRetainedUsage else { return unavailable }
+            // The account's count for today covers every device, once OpenAI reports it.
+            let reported = display.accountUsage?.tokens(on: display.now)
+            guard let tokens, tokens.hasRetainedUsage else {
+                if let reported, mode != .spend {
+                    return HistoryText.tokens(reported) + (mode == .both ? " · Spend unavailable" : "")
+                }
+                return tokens == nil && countingTokens ? "Counting…" : unavailable
+            }
 
-            let count = tokens.today.formatted(.number) + (tokens.today == 1 ? " token" : " tokens")
+            let usesReport = reported.map { $0 >= tokens.today } ?? false
+            let count = HistoryText.tokens(max(tokens.today, reported ?? 0))
             let partialSuffix = " (partial)"
-            let tokenSummary = count + (tokens.partial ? partialSuffix : "")
+            let tokenSummary = count + (tokens.partial && !usesReport ? partialSuffix : "")
             if mode == .tokens { return tokenSummary }
             let today = tokens.spend.today
             guard let amount = today.formattedUSD(historyPartial: tokens.partial) else {
@@ -130,6 +146,9 @@ struct Dashboard: View {
     let setDetailsExpanded: @MainActor @Sendable (Bool) -> Void
     let showSpend: Bool
     let setShowSpend: @MainActor @Sendable (Bool) -> Void
+    private(set) var codexHistoryEnd: Date?
+    let codexHistoryVisit: UInt64
+    let selectCodexHistoryEnd: @MainActor @Sendable (Date?) -> Void
     let dailyUsageMode: DailyUsageMode
     let setDailyUsageMode: @MainActor @Sendable (DailyUsageMode) -> Void
     let claudeUsesLegacyReport: Bool
@@ -172,6 +191,7 @@ struct Dashboard: View {
         toolSelections = [:]
         failure = nil
         tokens = nil
+        codexHistoryEnd = nil
         tokenFailure = nil
         resetNotice = nil
         claudeSetupError = nil
@@ -256,18 +276,7 @@ struct Dashboard: View {
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     limitSection(summary)
-                    if let daily = summary.dailyUsage(mode: dailyUsageMode) {
-                        Text(verbatim: "Today · " + daily)
-                            .font(.callout).foregroundStyle(.secondary).monospacedDigit()
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 8)
-                            .help(
-                                "Usage recorded on this Mac since midnight. Spend is estimated in USD at standard API rates from \(TokenPricing.tableDate)."
-                            )
-                            .accessibilityLabel(
-                                summary.display.provider.name + " today, "
-                                    + daily.replacingOccurrences(of: "≈", with: "estimated "))
-                    }
+                    dailySection(summary)
                 }
                 .padding(.horizontal, dropdownAppearance == .glass ? 4 : 0)
                 .padding(.vertical, dropdownAppearance == .glass ? 10 : 0)
@@ -296,10 +305,12 @@ struct Dashboard: View {
                     }
                     details.padding(.top, 4)
                 }
+                // Match the provider cards, so every card starts its content on the same edge.
+                .padding(.horizontal, dropdownAppearance == .glass ? 4 : 0)
                 .background {
                     if dropdownAppearance == .glass {
                         ProviderGlass(provider: display.provider)
-                            .padding(.horizontal, -8).padding(.vertical, -6)
+                            .padding(.horizontal, -8).padding(.top, -8).padding(.bottom, -11)
                     }
                 }
                 .padding(.top, 12)
@@ -307,10 +318,39 @@ struct Dashboard: View {
         }
         .padding(.horizontal, 17)
         .padding(.top, dropdownAppearance == .glass ? 9 : 17)
-        .padding(.bottom, detailsExpanded ? 17 : 6)
+        .padding(.bottom, detailsExpanded ? 20 : 6)
         .frame(width: 316, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .scaleEffect(contentScale)
+    }
+
+    @ViewBuilder
+    private func dailySection(_ summary: Summary) -> some View {
+        if let daily = summary.dailyUsage(mode: dailyUsageMode) {
+            let label = Text("Today").foregroundStyle(.secondary)
+            let value = Text(verbatim: daily).monospacedDigit()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    label
+                    Spacer(minLength: 0)
+                    value
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    label
+                    value
+                }
+            }
+            .font(.callout)
+            .padding(.top, 10)
+            .help(
+                summary.display.accountUsage == nil
+                    ? "Usage recorded on this Mac since midnight. Spend is estimated in USD at standard API rates from \(TokenPricing.tableDate)."
+                    : "Tokens show this Mac’s sessions until OpenAI reports today for your whole account. Spend covers this Mac only, estimated in USD at standard API rates from \(TokenPricing.tableDate)."
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(
+                summary.display.provider.name + " today, " + daily.replacingOccurrences(of: "≈", with: "estimated "))
+        }
     }
 
     @ViewBuilder
@@ -447,15 +487,31 @@ struct Dashboard: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 9) {
             // Token history comes first so its Tokens/Spend switch sits right under the provider switch.
+            let usage = showSpend ? nil : summaries.first { $0.display.provider == display.provider }?.codexUsage
             TokenHistoryHeader(
                 provider: display.provider, showSpend: Binding(get: { showSpend }, set: setShowSpend),
-                appearance: dropdownAppearance)
-            tokenSection
-                .help(
-                    showSpend
-                        ? "Estimated USD at standard API token rates for local \(display.provider.name) history. Excludes subscription charges and tool fees."
-                        : "Includes input, output and cached tokens recorded in local \(display.provider.name) history. Day boundaries use your Mac’s time zone."
+                appearance: dropdownAppearance, title: usage == nil ? "Tokens on this Mac" : "All Codex tokens")
+            if let usage {
+                CodexAccountHistory(
+                    usage: usage, today: CodexAccountUsage.Day.key(for: display.now, in: .current),
+                    localPartial: tokens?.partial == true, selectedEnd: codexHistoryEnd,
+                    selectEnd: selectCodexHistoryEnd
                 )
+                .id(codexHistoryVisit)
+                .padding(.top, 3)
+                if let tokenFailure {
+                    Text(tokenFailure).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                tokenSection
+                    .padding(.top, 3)
+                    .help(
+                        showSpend
+                            ? "Estimated USD at standard API token rates for local \(display.provider.name) history. Excludes subscription charges and tool fees."
+                            : "Includes input, output and cached tokens recorded in local \(display.provider.name) history. Day boundaries use your Mac’s time zone."
+                    )
+            }
 
             if !offline, display.stale || display.restrictionMessage != nil, !display.windows.isEmpty {
                 Text(display.stale ? "Last reported limits" : "Reported quota windows").font(.headline)
@@ -516,7 +572,10 @@ struct Dashboard: View {
             }
             if let nextAutoRefresh {
                 TimelineView(RefreshCountdownSchedule(deadline: nextAutoRefresh)) { context in
-                    Text(verbatim: QuotaDisplay.refreshCountdown(nextAutoRefresh.timeIntervalSince(context.date)))
+                    let remaining = nextAutoRefresh.timeIntervalSince(context.date)
+                    // The report time shares this row when Details is open.
+                    Text(verbatim: QuotaDisplay.refreshCountdown(remaining, short: detailsExpanded))
+                        .accessibilityLabel(QuotaDisplay.refreshCountdown(remaining))
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -544,7 +603,7 @@ struct Dashboard: View {
             .accessibilityLabel("Settings")
             .accessibilityIdentifier("open-settings")
         }
-        .padding(.horizontal, 17)
+        .padding(.horizontal, dropdownAppearance == .glass ? 21 : 17)
         .padding(.bottom, 12)
     }
 
@@ -960,6 +1019,8 @@ struct Dashboard: View {
                 }
                 if tokens.hasRetainedUsage || (!showSpend && tokens.claudeStatsLifetime != nil) {
                     TokenHistoryTable(totals: tokens, provider: display.provider, showSpend: showSpend)
+                        // A closed dropdown or another provider must not leave a day selected in the chart.
+                        .id(display.provider.rawValue + String(codexHistoryVisit))
                 }
                 if !tokens.hasRetainedUsage {
                     Text(
@@ -1066,7 +1127,7 @@ struct Dashboard: View {
     }
 
     /// One line under the bar: the countdown, then the forecast at the trailing edge.
-    /// The visible text is short; VoiceOver keeps the full sentences.
+    /// The visible text is short so both usually fit; the tooltip and VoiceOver keep the full sentences.
     private func limitCaption(
         countdown: String, spokenCountdown: String, forecast: String?, warns: Bool, accessibleName: String
     ) -> some View {
@@ -1074,7 +1135,7 @@ struct Dashboard: View {
             .font(.callout).monospacedDigit().foregroundStyle(.secondary)
             .accessibilityLabel(accessibleName + ". " + spokenCountdown)
         let forecastText = forecast.map { text in
-            Text("Forecast · " + QuotaDisplay.shortPaceForecastText(text))
+            Text(QuotaDisplay.shortPaceForecastText(text))
                 .font(.callout.weight(warns ? .medium : .regular)).monospacedDigit()
                 .foregroundStyle(warns ? .primary : .secondary)
                 .help(text + ". This is an estimate.")
@@ -1523,10 +1584,11 @@ struct TokenHistoryHeader: View {
     let provider: UsageProvider
     @Binding var showSpend: Bool
     let appearance: DropdownAppearance
+    var title = "Tokens on this Mac"
 
     var body: some View {
         HStack {
-            Text(showSpend ? "Est. spend (USD)" : "Tokens on this Mac")
+            Text(showSpend ? "Est. spend (USD)" : title)
                 .font(.headline).accessibilityAddTraits(.isHeader)
             Spacer()
             DetailsChoiceRow(
@@ -1536,7 +1598,7 @@ struct TokenHistoryHeader: View {
             )
             .fixedSize(horizontal: false, vertical: true)
             .frame(width: DetailsSwitch.width)
-            .help("Choose token counts or estimated spend at standard API rates.")
+            .help("Choose token counts or estimated API spend on this Mac.")
         }
     }
 }
@@ -1545,80 +1607,104 @@ struct TokenHistoryTable: View {
     let totals: TokenTotals
     let provider: UsageProvider
     let showSpend: Bool
+    @LocalState private var selectedDay: Date?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Grid(alignment: .trailing, horizontalSpacing: 8, verticalSpacing: 9) {
-                if !showSpend, provider == .claude, let lifetime = totals.claudeStatsLifetime {
-                    row("All time · Claude /stats", count: lifetime, spend: nil)
-                        .help(
-                            "Claude Code’s lifetime total can include older or repeated activity. Cost estimates use retained sessions."
-                        )
-                }
-                if totals.hasRetainedUsage {
-                    row("All retained sessions", count: totals.allTime, spend: totals.spend.allTime)
-                    row("Last 30 days", count: totals.month, spend: totals.spend.month)
-                    row("Last 7 days", count: totals.week, spend: totals.spend.week)
-                    row("Yesterday", count: totals.yesterday, spend: totals.spend.yesterday)
-                    row("Today", count: totals.today, spend: totals.spend.today)
-                }
-            }
-            if !showSpend, totals.hasRetainedUsage, let peak = totals.peakDay {
-                Divider().padding(.vertical, 3)
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Peak day").font(.callout.weight(.medium))
-                        Text(peak.date, format: .dateTime.year().month(.abbreviated).day())
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 6)
-                    Text(peak.tokens, format: .number)
-                        .font(.callout.weight(.semibold))
-                        .monospacedDigit()
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Peak day")
-                .accessibilityValue(
-                    peak.date.formatted(date: .long, time: .omitted) + ", " + peak.tokens.formatted(.number)
-                        + (peak.tokens == 1 ? " token" : " tokens")
-                )
-                .accessibilityIdentifier("history-peak-day")
-                .help("The highest daily token count in this provider’s retained local history.")
+        VStack(alignment: .leading, spacing: 12) {
+            if totals.hasRetainedUsage {
+                recentOverview
+                HistoryStatGrid(stats: stats)
+            } else if !showSpend, let lifetime = totals.claudeStatsLifetime {
+                HistoryOverview(
+                    title: "All time · Claude /stats", value: lifetime.formatted(.number),
+                    unit: lifetime == 1 ? "token" : "tokens", spokenTitle: "All time · Claude /stats",
+                    spokenValue: HistoryText.tokens(lifetime), identifier: "history-all-time",
+                    help: Self.statsHelp, provider: provider, selection: .constant(nil)
+                ) {}
             }
             if showSpend && totals.hasRetainedUsage {
-                Text("All periods use API rates from \(TokenPricing.tableDate).")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if totals.partial || totals.spend.hasPartialPeriod {
-                    Text("* Partial estimate. A dash means cost is unavailable.")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("This Mac only. API rates from \(TokenPricing.tableDate).")
+                    if totals.partial || totals.spend.hasPartialPeriod {
+                        Text("* Partial estimate. A dash means cost is unavailable.")
+                    }
                 }
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    private func row(_ period: String, count: Int64, spend: TokenSpendAmount?) -> some View {
-        GridRow(alignment: .firstTextBaseline) {
-            Text(period).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityHidden(true)
-            if showSpend {
-                let amount = spend?.formattedUSD(historyPartial: totals.partial)
-                let partial = totals.partial || spend?.partial == true
-                Text(verbatim: amount.map { partial ? $0 + "*" : $0 } ?? "—")
-                    .accessibilityLabel(
-                        period + ", "
-                            + (amount.map { (partial ? "partial estimated API cost, " : "estimated API cost, ") + $0 }
-                                ?? "estimated API cost unavailable"))
-            } else {
-                Text(verbatim: count.formatted(.number))
-                    .accessibilityLabel(period + ", " + count.formatted(.number) + (count == 1 ? " token" : " tokens"))
-            }
+    private static let statsHelp =
+        "Claude Code’s lifetime total can include older or repeated activity. Cost estimates use retained sessions."
+
+    private var recentOverview: some View {
+        let month = amounts(count: totals.month, spend: totals.spend.month, exact: true)
+        let days = showSpend || totals.month == 0 ? [] : totals.recentDays
+        return HistoryOverview(
+            title: "Last 30 days", value: month.shown,
+            unit: showSpend ? nil : totals.month == 1 ? "token" : "tokens",
+            spokenTitle: "Last 30 days", spokenValue: month.spoken, identifier: "history-month",
+            help: "The last 30 days on this Mac, including today.", provider: provider,
+            days: days.map { HistoryDay(date: $0.date, tokens: $0.tokens, label: $0.date.dayLabel(in: .current)) },
+            firstDayLabel: days.first?.date.dayLabel(in: .current, omittingYearOf: days.last?.date) ?? "",
+            lastDayLabel: "Today", chartLabel: "Daily tokens on this Mac, 30 days",
+            chartIdentifier: "history-daily-chart", selection: $selectedDay
+        ) {}
+    }
+
+    private var stats: [HistoryStat] {
+        var stats = [
+            stat("Today", count: totals.today, spend: totals.spend.today, identifier: "history-today"),
+            stat("Yesterday", count: totals.yesterday, spend: totals.spend.yesterday, identifier: "history-yesterday"),
+            stat("Last 7 days", count: totals.week, spend: totals.spend.week, identifier: "history-week"),
+        ]
+        if !showSpend, let peak = totals.peakDay {
+            let exact = HistoryText.tokens(peak.tokens)
+            stats.append(
+                HistoryStat(
+                    label: "Peak · " + peak.date.dayLabel(in: .current, omittingYearOf: .now),
+                    value: HistoryText.compact(peak.tokens), spokenLabel: "Peak day",
+                    spokenValue: peak.date.formatted(date: .long, time: .omitted) + ", " + exact,
+                    identifier: "history-peak-day",
+                    help: exact + ". The highest daily count in this provider’s retained local history."))
         }
-        .font(.callout)
-        .monospacedDigit()
+        stats.append(
+            stat(
+                "All sessions", spokenLabel: "All retained sessions", count: totals.allTime,
+                spend: totals.spend.allTime, identifier: "history-all-sessions",
+                note: "Every session still stored on this Mac."))
+        if !showSpend, provider == .claude, let lifetime = totals.claudeStatsLifetime {
+            stats.append(
+                HistoryStat(
+                    label: "Claude /stats", value: HistoryText.compact(lifetime),
+                    spokenLabel: "All time · Claude /stats", spokenValue: HistoryText.tokens(lifetime),
+                    identifier: "history-all-time", help: HistoryText.tokens(lifetime) + ". " + Self.statsHelp))
+        }
+        return stats
+    }
+
+    private func stat(
+        _ label: String, spokenLabel: String? = nil, count: Int64, spend: TokenSpendAmount, identifier: String,
+        note: String? = nil
+    ) -> HistoryStat {
+        let amount = amounts(count: count, spend: spend, exact: false)
+        let detail = showSpend ? nil : amount.spoken
+        return HistoryStat(
+            label: label, value: amount.shown, spokenLabel: spokenLabel ?? label, spokenValue: amount.spoken,
+            identifier: identifier,
+            help: note.map { note in detail.map { $0 + ". " + note } ?? note })
+    }
+
+    private func amounts(count: Int64, spend: TokenSpendAmount, exact: Bool) -> (shown: String, spoken: String) {
+        guard showSpend else {
+            return (exact ? count.formatted(.number) : HistoryText.compact(count), HistoryText.tokens(count))
+        }
+        guard let usd = spend.formattedUSD(historyPartial: totals.partial) else {
+            return ("—", "estimated API cost unavailable")
+        }
+        let partial = totals.partial || spend.partial
+        return partial
+            ? (usd + "*", "partial estimated API cost, " + usd) : (usd, "estimated API cost, " + usd)
     }
 }

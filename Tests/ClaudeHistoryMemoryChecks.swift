@@ -152,9 +152,11 @@ struct ClaudeHistoryMemoryChecks {
             let expected = TokenTotals(
                 allTime: total, month: total, week: total, yesterday: 0, today: total,
                 partial: false, hasRetainedUsage: true, claudeStatsLifetime: nil, spend: unpriced,
-                peakDay: TokenPeakDay(date: calendar.startOfDay(for: now), tokens: total)
+                peakDay: TokenDay(date: calendar.startOfDay(for: now), tokens: total), recentDays: actual.recentDays
             )
             precondition(actual == expected, "Expected \(expected), received \(actual).")
+            precondition(actual.recentDays.count == 30 && actual.recentDays.last == expected.peakDay)
+            precondition(actual.recentDays.dropLast().allSatisfy { $0.tokens == 0 })
         }
 
         switch phase {

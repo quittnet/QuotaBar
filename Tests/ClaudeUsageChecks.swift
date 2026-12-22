@@ -376,6 +376,8 @@ struct ClaudeUsageChecks {
             case "initialize": reply = #"{"id":1,"result":{}}"#
             case "account/rateLimits/read":
                 reply = #"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":37,"windowDurationMins":300}}}}"#
+            case "account/usage/read":
+                reply = #"{"id":5,"error":{"code":-32601}}"#
             default: continue
             }
             try FileHandle.standardOutput.write(contentsOf: Data((reply + "\n").utf8))
