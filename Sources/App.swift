@@ -19,6 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsVisit: UInt64 = 0
     private(set) var detailsExpanded: Bool
     private var showTokenSpend: Bool
+    private var codexHistoryEnd: Date?
+    private var codexHistoryVisit: UInt64 = 0
     private(set) var compactMenuBarLimits: Bool
     private(set) var smallMenuBarText: Bool
     private(set) var showsPaceForecast: Bool
@@ -211,6 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         UpdateController.shared.start()
         dropdown.onDismiss = { [weak self] in
+            self?.resetCodexHistorySelection()
             self?.page = .usage
             self?.settingsTab = .dropdown
             self?.resets.cancel()
@@ -342,6 +345,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             page: page, selectPage: { owner()?.selectPage($0) },
             detailsExpanded: detailsExpanded, setDetailsExpanded: { owner()?.setDetailsExpanded($0) },
             showSpend: showTokenSpend, setShowSpend: { owner()?.setShowSpend($0) },
+            codexHistoryEnd: codexHistoryEnd, codexHistoryVisit: codexHistoryVisit,
+            selectCodexHistoryEnd: { date in
+                guard let self = owner() else { return }
+                self.codexHistoryEnd = date
+                self.updateViews()
+            },
             dailyUsageMode: dailyUsageMode, setDailyUsageMode: { owner()?.setDailyUsageMode($0) },
             claudeUsesLegacyReport: claudeUsesLegacyReport,
             claudeConnectionStatus: enabledProviders.contains(.claude) ? claudeConnectionStatus : .notConfigured,
@@ -579,6 +588,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showTokenSpend = show
         defaults.set(show, forKey: "showTokenSpend")
         updateViews()
+    }
+
+    private func resetCodexHistorySelection() {
+        // The closed dropdown retains its SwiftUI tree, including the chart's selected day.
+        codexHistoryEnd = nil
+        codexHistoryVisit &+= 1
     }
 
     private func setDailyUsageMode(_ mode: DailyUsageMode) {
@@ -1010,6 +1025,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func clearQuotaResults(_ source: UsageProvider) {
+        if source == .codex { resetCodexHistorySelection() }
         let state = state(for: source)
         state.needsVerification = true
         state.reading = nil
@@ -1300,7 +1316,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch result {
             case .success(let reading):
                 state.missingCLI = false
-                state.reading = reading
+                state.reading = reading?.keepingAccountUsage(from: state.reading)
                 state.needsVerification = false
                 state.failure = nil
                 state.consecutiveFailures = 0

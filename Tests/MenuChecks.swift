@@ -1514,7 +1514,8 @@ enum MenuChecks {
     @MainActor private static func checkHistoryAccessibility() {
         var totals = TokenTotals(allTime: 8, month: 8, week: 8, yesterday: 7, today: 1, partial: false)
         let date = Date(timeIntervalSinceReferenceDate: 800_000_000)
-        totals.peakDay = TokenPeakDay(date: date, tokens: 7)
+        totals.peakDay = TokenDay(date: date, tokens: 7)
+        totals.recentDays = (0..<30).map { TokenDay(date: date + Double($0) * 86_400, tokens: Int64($0 % 8)) }
         totals.spend.today.add(nil)
         totals.spend.yesterday.add(0.25)
         totals.spend.yesterday.add(nil)
@@ -1528,6 +1529,7 @@ enum MenuChecks {
             window.contentView = host
             host.layoutSubtreeIfNeeded()
             var rows: [String] = []
+            var identifiers: [String] = []
             var peakRecords: [String] = []
             func visit(_ node: AnyObject) {
                 if node.accessibilityIdentifier?() == "history-peak-day" {
@@ -1535,7 +1537,11 @@ enum MenuChecks {
                     peakRecords.append(node.accessibilityValueDescription?() ?? "")
                 }
                 let readValue: (() -> Any?)? = node.accessibilityValue
-                if node.accessibilityRole?() == .staticText, let value = readValue?() as? String {
+                if let id = node.accessibilityIdentifier?(), id.hasPrefix("history-") {
+                    identifiers.append(id)
+                    rows.append(
+                        (node.accessibilityLabel?() ?? "") + ", " + (node.accessibilityValueDescription?() ?? ""))
+                } else if node.accessibilityRole?() == .staticText, let value = readValue?() as? String {
                     rows.append(value)
                 }
                 for child in node.accessibilityChildren?() ?? [] { visit(child as AnyObject) }
@@ -1543,12 +1549,13 @@ enum MenuChecks {
             visit(window)
             let peakDescription = date.formatted(date: .long, time: .omitted) + ", 7 tokens"
             precondition(peakRecords == (spend ? [] : [peakDescription]))
+            precondition(identifiers.contains("history-daily-chart") == !spend, "Spend has no daily chart.")
             let periods = ["All retained sessions", "Last 30 days", "Last 7 days", "Yesterday", "Today"]
             for period in periods {
                 precondition(rows.filter { $0.hasPrefix(period + ", ") }.count == 1, "Missing history row: \(rows)")
                 precondition(!rows.contains(period))
             }
-            precondition(rows.contains("All periods use API rates from \(TokenPricing.tableDate).") == spend)
+            precondition(rows.contains("This Mac only. API rates from \(TokenPricing.tableDate).") == spend)
             if spend {
                 precondition(rows.contains("Today, estimated API cost unavailable"))
                 precondition(rows.contains("Yesterday, partial estimated API cost, " + partialAmount))

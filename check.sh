@@ -29,7 +29,7 @@ compile() {
 }
 compile -typecheck Sources/*.swift
 compile_claude_usage() {
-    compile Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/ClaudeUsageClient.swift \
+    compile Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/CodexAccountUsage.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/ClaudeUsageClient.swift \
         Tests/TestPreferences.swift Tests/ClaudeUsageChecks.swift -o "${checks_dir}/claude-usage"
 }
 if [ "${1:-}" = "--claude-live" ]; then
@@ -88,7 +88,7 @@ history_check() {
 logic_stress() {
     compile_app_check Tests/QuotaLogicChecks.swift "${checks_dir}/quota-logic"
     offline_run "${checks_dir}/quota-logic"
-    compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/UsageResets.swift \
+    compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/CodexAccountUsage.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/UsageResets.swift \
         Tests/ResetLogicStressChecks.swift -o "${checks_dir}/reset-logic"
     offline_run "${checks_dir}/reset-logic"
 }
@@ -150,20 +150,20 @@ fi
 compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ClaudeSettingsDocument.swift Sources/ClaudeConnection.swift Helpers/ClaudeDisconnect.swift -o "${checks_dir}/QuotaBarClaudeDisconnect"
 compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ClaudeSettingsDocument.swift Sources/ClaudeConnection.swift Tests/TestPreferences.swift Tests/ClaudeConnectionChecks.swift -o "${checks_dir}/claude-connection"
 offline_run "${checks_dir}/claude-connection"
-compile Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/QuotaCore.swift Tests/CoreChecks.swift -o "${checks_dir}/core"
+compile Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/CodexAccountUsage.swift Sources/QuotaCore.swift Tests/CoreChecks.swift -o "${checks_dir}/core"
 offline_run "${checks_dir}/core"
-compile Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/QuotaCore.swift Sources/Presentation.swift Tests/TestPreferences.swift Tests/PresentationChecks.swift -o "${checks_dir}/presentation"
+compile Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/CodexAccountUsage.swift Sources/QuotaCore.swift Sources/Presentation.swift Tests/TestPreferences.swift Tests/PresentationChecks.swift -o "${checks_dir}/presentation"
 offline_run "${checks_dir}/presentation"
 compile Sources/NetworkChanges.swift Tests/NetworkSignalChecks.swift -o "${checks_dir}/network-signals"
 offline_run "${checks_dir}/network-signals"
-compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/UsageResets.swift Tests/ResetFlowChecks.swift -o "${checks_dir}/resets"
+compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/CodexAccountUsage.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/UsageResets.swift Tests/ResetFlowChecks.swift -o "${checks_dir}/resets"
 offline_run "${checks_dir}/resets"
 history_check TokenChecks Tests/TokenPricingChecks.swift
-compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/QuotaCore.swift Sources/ClaudeQuota.swift Tests/ClaudeQuotaChecks.swift -o "${checks_dir}/claude-quota"
+compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/CodexAccountUsage.swift Sources/QuotaCore.swift Sources/ClaudeQuota.swift Tests/ClaudeQuotaChecks.swift -o "${checks_dir}/claude-quota"
 offline_run "${checks_dir}/claude-quota"
 compile_claude_usage
 offline_run "${checks_dir}/claude-usage"
-compile Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/ClaudeUsageClient.swift \
+compile Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/CodexAccountUsage.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/ClaudeUsageClient.swift \
     Tests/ProviderProcessChecks.swift -o "${checks_dir}/provider-process"
 offline_run "${checks_dir}/provider-process"
 for history_suite in ClaudeTokenChecks LiveTokenHistoryChecks ClaudeHistoryMemoryChecks HistorySummaryChecks; do
@@ -174,11 +174,11 @@ if [ "${1:-}" = "--stress" ]; then
     compile Sources/*.swift -o "${checks_dir}/QuotaBar"
     offline_run python3 Tests/ClaudeCaptureOrderChecks.py "${checks_dir}/QuotaBar"
     echo 'Exercising quota and token histories under load.'
-    compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/ClaudeUsageClient.swift \
+    compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/CodexAccountUsage.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/ClaudeUsageClient.swift \
         Sources/CodexHistoryCache.swift Sources/TokenPricing.swift Sources/TokenHistory.swift Sources/ClaudeHistoryIndex.swift Sources/ClaudeTokenHistory.swift Tests/DataStressChecks.swift -o "${checks_dir}/data-stress"
     offline_run "${checks_dir}/data-stress"
     echo 'Racing reset confirmations from separate processes.'
-    compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/UsageResets.swift \
+    compile Sources/PrivateFile.swift Sources/ClaudeProfile.swift Sources/ProviderExecutable.swift Sources/ProviderProcess.swift Sources/CodexAccountUsage.swift Sources/QuotaCore.swift Sources/Presentation.swift Sources/UsageResets.swift \
         Tests/ResetContentionChecks.swift -o "${checks_dir}/reset-contention"
     offline_run "${checks_dir}/reset-contention"
     echo 'All window-free stress checks passed.'

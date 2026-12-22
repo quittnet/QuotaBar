@@ -45,6 +45,7 @@ enum PresentationChecks {
             (180.0, "3 min"), (61, "2 min"), (60, "1 min"), (59.9, "59 sec"), (20, "20 sec"), (0.1, "1 sec"),
         ] {
             precondition(QuotaDisplay.refreshCountdown(seconds) == "Refreshes in " + expected)
+            precondition(QuotaDisplay.refreshCountdown(seconds, short: true) == "Next in " + expected)
         }
         for (seconds, expected) in [
             (0.1, "1 second"), (59, "59 seconds"), (60, "1 minute"), (3600, "1 hour"), (86400, "1 day"),

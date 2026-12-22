@@ -22,6 +22,7 @@ struct QuotaReading: Sendable {
     let ordinaryUsageAllowed: Bool?
     let resetAccountFingerprint: String?
     let resetCountOnlyFingerprint: String?
+    var accountUsage: CodexAccountUsage?
 
     init(
         fetchedAt: Date,
@@ -37,6 +38,21 @@ struct QuotaReading: Sendable {
         self.ordinaryUsageAllowed = ordinaryUsageAllowed
         self.resetAccountFingerprint = resetAccountFingerprint
         self.resetCountOnlyFingerprint = resetCountOnlyFingerprint
+    }
+
+    /// The token report is optional and can time out. Keep the last one for the same account, so the history
+    /// doesn't drop to this Mac's smaller totals until the next refresh.
+    func keepingAccountUsage(from previous: QuotaReading?) -> QuotaReading {
+        guard accountUsage == nil, let previous, let account = resetAccountFingerprint,
+            account == previous.resetAccountFingerprint
+        else { return self }
+        // Two people can share a workspace.
+        if let user = resetCountOnlyFingerprint, let other = previous.resetCountOnlyFingerprint, user != other {
+            return self
+        }
+        var reading = self
+        reading.accountUsage = previous.accountUsage
+        return reading
     }
 }
 
@@ -125,7 +141,16 @@ enum QuotaSource: Sendable {
                 } else {
                     countOnlyFingerprint = nil
                 }
-                return try response.reading(fetchedAt: fetchedAt, resetCountOnlyFingerprint: countOnlyFingerprint)
+                var reading = try response.reading(
+                    fetchedAt: fetchedAt, resetCountOnlyFingerprint: countOnlyFingerprint)
+                // Optional on older CLIs. A failed profile lookup must not discard limits or reset information.
+                do {
+                    try transport.send(#"{"id":5,"method":"account/usage/read","params":{}}"#)
+                    reading.accountUsage = try transport.receive(id: 5, timeout: .seconds(2))
+                } catch {
+                    reading.accountUsage = nil
+                }
+                return reading
             }
         } catch is RPCError {
             throw QuotaError.requestFailed

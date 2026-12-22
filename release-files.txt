@@ -20,6 +20,8 @@ Sources/App.swift
 Sources/ClaudeConnection.swift
 Sources/ClaudeProfile.swift
 Sources/ClaudeSettingsDocument.swift
+Sources/CodexAccountHistory.swift
+Sources/CodexAccountUsage.swift
 Sources/CodexHistoryCache.swift
 Sources/ClaudeHistoryIndex.swift
 Sources/ClaudeQuota.swift
@@ -28,6 +30,7 @@ Sources/ClaudeUsageClient.swift
 Sources/Dashboard.swift
 Sources/DropdownPanel.swift
 Sources/HelpView.swift
+Sources/HistoryOverview.swift
 Sources/Main.swift
 Sources/MenuBarBadges.swift
 Sources/NetworkChanges.swift
@@ -77,4 +80,5 @@ Tests/UpdateFeedChecks.swift
 Tests/UpdateProbeChecks.py
 Tests/UpdateStateChecks.swift
 Tests/UpdaterChecks.sh
+docs/images/details.png
 docs/images/dropdown.png

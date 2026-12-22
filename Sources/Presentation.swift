@@ -242,12 +242,14 @@ struct QuotaDisplay {
         return dates
     }
 
-    static func refreshCountdown(_ remaining: TimeInterval) -> String {
+    /// The short form leaves room for the report time beside it. VoiceOver always gets the full form.
+    static func refreshCountdown(_ remaining: TimeInterval, short: Bool = false) -> String {
         guard remaining > 0 else { return "Refresh due" }
+        let lead = short ? "Next in " : "Refreshes in "
         if remaining >= 60 {
-            return "Refreshes in " + String(Int(ceil(remaining / 60))) + " min"
+            return lead + String(Int(ceil(remaining / 60))) + " min"
         }
-        return "Refreshes in " + String(max(1, Int(remaining))) + " sec"
+        return lead + String(max(1, Int(remaining))) + " sec"
     }
 
     static func resetCountdown(_ remaining: TimeInterval) -> String {
@@ -316,6 +318,12 @@ struct QuotaDisplay {
     var stale: Bool {
         guard let reading, let validUntil else { return false }
         return failed || reading.fetchedAt > now || now >= validUntil
+    }
+
+    /// Reported days stay true after the limits beside them go stale, so a failed refresh keeps the history.
+    var accountUsage: CodexAccountUsage? {
+        guard provider == .codex, let reading, reading.fetchedAt <= now else { return nil }
+        return reading.accountUsage
     }
 
     var restrictionMessage: String? {

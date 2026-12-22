@@ -98,13 +98,17 @@ struct DataStressChecks {
             let peak = days.max { lhs, rhs in
                 lhs.value == rhs.value ? lhs.key < rhs.key : lhs.value < rhs.value
             }.map {
-                TokenPeakDay(date: calendar.date(byAdding: .day, value: -$0.key, to: todayStart)!, tokens: $0.value)
+                TokenDay(date: calendar.date(byAdding: .day, value: -$0.key, to: todayStart)!, tokens: $0.value)
             }
             return TokenTotals(
                 allTime: all, month: month, week: week, yesterday: yesterday, today: today, partial: false,
                 spend: TokenSpendTotals(
                     allTime: unpriced(all), month: unpriced(month), week: unpriced(week),
-                    yesterday: unpriced(yesterday), today: unpriced(today)), peakDay: peak)
+                    yesterday: unpriced(yesterday), today: unpriced(today)), peakDay: peak,
+                recentDays: (0..<30).reversed().map {
+                    TokenDay(
+                        date: calendar.date(byAdding: .day, value: -$0, to: todayStart)!, tokens: days[$0, default: 0])
+                })
         }
     }
 
@@ -193,7 +197,7 @@ struct DataStressChecks {
         try append(claudeRow(timestamp, id: 30_000, tokens: .max) + "\n", to: claudeAppend)
         for totals in [try restarted.read(now: now), try claude.read(now: now)] {
             precondition(totals.partial && totals.allTime == .max)
-            precondition(totals.peakDay == TokenPeakDay(date: calendar.startOfDay(for: older), tokens: .max))
+            precondition(totals.peakDay == TokenDay(date: calendar.startOfDay(for: older), tokens: .max))
         }
         let cached = try Data(contentsOf: cache.appendingPathExtension("sqlite"))
         precondition(cached.starts(with: "SQLite format 3".utf8))

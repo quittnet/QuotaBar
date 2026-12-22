@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import SwiftUI
+import os
 
 @MainActor
 @Observable
@@ -80,7 +81,7 @@ enum AppearanceChecks {
         }
         print("Arrow keys moved focus in both Details rows. Space selected the focused option in Glass and Classic.")
         print("Pointer clicks changed both Details rows without leaving keyboard focus on the clicked choice.")
-        try checkCompactScreen()
+        try checkCompactScreen(destination: captureDirectory)
         checkOfflineExpiry()
     }
 
@@ -125,7 +126,7 @@ enum AppearanceChecks {
         print("An open offline dropdown retired both saved windows at reset without polling.")
     }
 
-    private static func checkCompactScreen() throws {
+    private static func checkCompactScreen(destination: URL?) throws {
         let suite = testPreferencesDomain()
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -133,15 +134,31 @@ enum AppearanceChecks {
         defaults.set("both", forKey: "menuBarLayout")
         defaults.set("codex", forKey: "selectedProvider")
         let now = Date()
-        let reading = QuotaReading(
+        var fixture = QuotaReading(
             fetchedAt: now,
             windows: [
                 QuotaWindow(minutes: 300, remaining: 65, resetsAt: now + 7200),
                 QuotaWindow(minutes: 10080, remaining: 80, resetsAt: now + 300_000),
             ])
+        var rows = (1...30).map { day in
+            let date = String(format: "2026-04-%02d", day)
+            let tokens = (day * 17 % 31) * 35_000_000
+            return #"{"startDate":"\#(date)","tokens":\#(tokens)}"#
+        }
+        rows.append(#"{"startDate":"2026-03-31","tokens":215}"#)
+        func profile() throws -> CodexAccountUsage {
+            let json = """
+                {"summary":{"lifetimeTokens":23456789012,"peakDailyTokens":1050000000,
+                "currentStreakDays":38,"longestStreakDays":72},"dailyUsageBuckets":[\(rows.joined(separator: ","))]}
+                """
+            return try JSONDecoder().decode(CodexAccountUsage.self, from: Data(json.utf8))
+        }
+        fixture.accountUsage = try profile()
+        let reading = fixture
+        let codex = OSAllocatedUnfairLock(initialState: reading)
         let controller = AppDelegate(
             resetStore: UsageResets(file: URL(fileURLWithPath: suite + ".reset")), defaults: defaults,
-            monitorNetwork: false, readCodex: { _ in reading }, readClaude: { reading },
+            monitorNetwork: false, readCodex: { _ in codex.withLock { $0 } }, readClaude: { reading },
             readClaudeConnectionStatus: { (.notConfigured, false) })
         controller.networkChanged(available: false)
         controller.networkChanged(available: true)
@@ -199,6 +216,10 @@ enum AppearanceChecks {
         precondition(
             bitmap.pixelsHigh == Int(fullHeight) && CGFloat(bitmap.pixelsHigh) > 310 * panel.backingScaleFactor)
         precondition(panel.firstResponder === disclosure && viewport.documentVisibleRect.minY == bottom)
+        precondition(elements("account-lifetime").count == 1 && elements("account-daily-chart").count == 1)
+        if let destination {
+            try data.write(to: destination.appendingPathComponent("account-details.png"))
+        }
         func key(_ string: String, _ code: UInt16) {
             let event = NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: .function,
@@ -217,9 +238,56 @@ enum AppearanceChecks {
         key("\u{f72c}", 116)
         precondition(viewport.documentVisibleRect.maxY < body.bounds.height)
 
+        func press(_ identifier: String) {
+            precondition(elements(identifier).first?.accessibilityPerformPress?() == true, identifier)
+            present()
+        }
+        precondition(elements("account-earlier").count == 1 && elements("account-later").count == 1)
+        press("account-earlier")
+        precondition(host.rootView.codexHistoryEnd == reading.accountUsage!.periods[1].end)
+        precondition(elements("account-earlier")[0].isAccessibilityEnabled?() == false)
+        precondition(elements("account-later")[0].isAccessibilityEnabled?() == true)
+        precondition(
+            elements("account-daily-chart").first?.accessibilityValueDescription?()?.contains("215 tokens") == true)
+        for days in [7, 30] {
+            let total = elements("account-total-\(days)")[0]
+            let text = (total.accessibilityLabel?() ?? "") + ", " + (total.accessibilityValueDescription?() ?? "")
+            precondition(text.contains("1 of \(days) days") && text.contains("215"), text)
+        }
+        func chartValue() -> String { elements("account-daily-chart")[0].accessibilityValueDescription?() ?? "" }
+        let selected = chartValue()
+        precondition(elements("account-daily-chart")[0].accessibilityPerformDecrement?() == true)
+        settle(content)
+        precondition(chartValue().contains("No report"))
+        precondition(elements("account-daily-chart")[0].accessibilityPerformIncrement?() == true)
+        settle(content)
+        precondition(chartValue() == selected)
+        rows.append(#"{"startDate":"2026-05-01","tokens":326}"#)
+        let nextDay = try profile()
+        codex.withLock { $0.accountUsage = nextDay }
+        controller.makePanel().refresh()
+        let refreshDeadline = Date().addingTimeInterval(5)
+        while controller.makePanel().summaries.contains(where: { $0.display.refreshing }) && Date() < refreshDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        present()
+        precondition(host.rootView.display.accountUsage?.latestDay?.tokens == 326)
+        precondition(chartValue() == selected, "A new report changed the selected date to \(chartValue())")
+        press("account-later")
+        precondition(host.rootView.codexHistoryEnd == nil && chartValue().contains("326 tokens"))
+        precondition(elements("history-daily-chart").isEmpty, "Codex must show one combined history.")
+        press("history-metric-spend")
+        precondition(elements("account-lifetime").isEmpty && elements("account-daily-chart").isEmpty)
+        precondition(elements("history-daily-chart").isEmpty, "An empty local history must not draw a chart.")
+        press("history-metric-tokens")
+        precondition(elements("account-lifetime").count == 1)
+
         controller.networkChanged(available: false)
         present()
         precondition(elements("offline-status").count == 1 && elements("pace-forecast").isEmpty)
+        precondition(
+            elements("account-lifetime").count == 1 && chartValue().contains("326 tokens"),
+            "Reported history must stay readable offline.")
         controller.makePanel().selectPage(.settings)
         controller.makePanel().selectSettingsTab?(.menuBar)
         present()
