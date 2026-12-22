@@ -1325,7 +1325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 claudeUsesLegacyReport = usesLegacyReport
             }
             let retryOnFailure = retryLaunchReadOnFailure.remove(source) != nil
-            switch result {
+            switch rejectingPreviousUser(result) {
             case .success(let reading):
                 state.missingCLI = false
                 let previous = state.reading
@@ -1360,7 +1360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .codexNotFound?, .quotaUnavailable?: transientCodexFailure = false
                 default: transientCodexFailure = source == .codex && !state.missingCLI
                 }
-                if codexFailure != nil { removeOtherCodexAccount(after: result) }
+                if codexFailure != nil { removeOtherCodexAccount(after: .failure(error)) }
                 if !transientCodexFailure {
                     state.consecutiveFailures = 0
                 } else if !checkingResetBalance {
@@ -1407,7 +1407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch result {
         case .success(let reading):
             removeOtherCodexAccount(
-                CodexAccount(workspace: reading?.resetAccountFingerprint, user: reading?.usageUserFingerprint))
+                CodexAccount(workspace: reading?.resetAccountFingerprint, user: reading?.lastNamedUser))
         case .failure(let failure as CodexReadFailure):
             removeOtherCodexAccount(CodexAccount(workspace: failure.workspace, user: failure.user))
         case .failure(let error as QuotaError):
@@ -1417,6 +1417,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         case .failure: return
         }
+    }
+
+    /// Someone else signed in since the last reading, but Codex named them only after these limits and the report
+    /// had arrived. Both can still be the previous person's, so read them again.
+    private func rejectingPreviousUser(_ result: Result<QuotaReading?, Error>) -> Result<QuotaReading?, Error> {
+        guard case .success(let reading?) = result, let user = reading.userNamedAfterward,
+            let previous = codex.reading?.lastNamedUser, previous != user
+        else { return result }
+        return .failure(CodexReadFailure(error: .requestFailed, workspace: nil, user: user))
     }
 
     private func removeOtherCodexAccount(_ account: CodexAccount) {

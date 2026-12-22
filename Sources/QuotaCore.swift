@@ -25,6 +25,11 @@ struct QuotaReading: Sendable {
     var accountUsage: CodexAccountUsage?
     /// The signed-in user at this reading. Unlike the reset identity, it is requested on every refresh.
     var usageUserFingerprint: String?
+    /// Set when Codex named someone only after the limits and the report had arrived. That can prove an account
+    /// change, but it doesn't say whose limits or report these are.
+    var userNamedAfterward: String?
+    /// The last user Codex named while this was read.
+    var lastNamedUser: String? { usageUserFingerprint ?? userNamedAfterward }
 
     init(
         fetchedAt: Date,
@@ -61,14 +66,17 @@ struct QuotaReading: Sendable {
     /// What can stay on screen once Codex confirms the workspace, the user or both.
     func kept(for account: CodexAccount) -> QuotaReading? {
         guard account.ended == nil else { return nil }
-        let confirmed = [
-            (now: account.workspace, before: resetAccountFingerprint),
-            (now: account.user, before: usageUserFingerprint),
-        ].filter { $0.now != nil }
-        if confirmed.contains(where: { $0.before != nil && $0.before != $0.now }) { return nil }
+        func changed(_ now: String?, from before: String?) -> Bool { now != nil && before != nil && now != before }
+        if changed(account.workspace, from: resetAccountFingerprint) || changed(account.user, from: lastNamedUser) {
+            return nil
+        }
         var reading = self
         // Without a user on the last reading, its history could belong to someone else.
-        if confirmed.contains(where: { $0.before == nil }) { reading.accountUsage = nil }
+        if account.workspace != nil && resetAccountFingerprint == nil
+            || account.user != nil && usageUserFingerprint == nil
+        {
+            reading.accountUsage = nil
+        }
         return reading
     }
 }
@@ -207,7 +215,8 @@ enum QuotaSource: Sendable {
                     fetchedAt: fetchedAt,
                     resetCountOnlyFingerprint: needsResetIdentity
                         ? workspace.flatMap { identity?.countOnlyFingerprint(workspace: $0) } : nil)
-                reading.usageUserFingerprint = identity?.userFingerprint
+                reading.usageUserFingerprint = before.user
+                if before.user == nil { reading.userNamedAfterward = after.user }
                 reading.accountUsage = usage
                 return reading
             }
@@ -902,20 +911,22 @@ private struct CodexTransport {
             guard let header = try? decoder.decode(ReplyHeader.self, from: line), header.method == nil else { continue }
             guard header.id == id else {
                 if header.id == 3 {
-                    lateIdentity = (try? decoder.decode(Reply<AccountIdentityResponse>.self, from: line))?.result
+                    lateIdentity = try? result(from: line)
                 }
                 continue
             }
-            guard let reply = try? decoder.decode(Reply<Result>.self, from: line) else {
-                throw QuotaError.invalidResponse
-            }
-            if let error = reply.error {
-                guard reply.result == nil else { throw QuotaError.invalidResponse }
-                throw error
-            }
-            guard let result = reply.result else { throw QuotaError.invalidResponse }
-            return result
+            return try result(from: line)
         }
+    }
+
+    private func result<Result: Decodable>(from line: Data) throws -> Result {
+        guard let reply = try? decoder.decode(Reply<Result>.self, from: line) else { throw QuotaError.invalidResponse }
+        if let error = reply.error {
+            guard reply.result == nil else { throw QuotaError.invalidResponse }
+            throw error
+        }
+        guard let result = reply.result else { throw QuotaError.invalidResponse }
+        return result
     }
 
     private mutating func readLine(deadline: DispatchTime) throws -> Data {

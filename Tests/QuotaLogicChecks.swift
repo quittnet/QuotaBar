@@ -1495,6 +1495,7 @@ struct QuotaLogicChecks {
     static func checkHistoryPageOwner() async throws {
         struct Next {
             var user: String? = "first"
+            var afterward: String?
             var workspace = "shared"
             var reports = true
             var error: (any Error)?
@@ -1523,6 +1524,7 @@ struct QuotaLogicChecks {
                     fetchedAt: Date(), windows: [.init(minutes: 300, remaining: 31, resetsAt: nil)],
                     resetAccountFingerprint: next.workspace)
                 reading.usageUserFingerprint = next.user
+                reading.userNamedAfterward = next.afterward
                 if next.reports { reading.accountUsage = usage }
                 return reading
             })
@@ -1543,6 +1545,8 @@ struct QuotaLogicChecks {
             (Next(user: "second"), false, true), (Next(user: "second", reports: false), false, false),
             (Next(user: nil, reports: false), false, false), (Next(workspace: "other"), false, true),
             (Next(error: QuotaError.signInRequired), false, false),
+            // The report came before Codex named anyone. If that is someone new, it may be the last person's.
+            (Next(user: nil, afterward: "first"), false, true), (Next(user: nil, afterward: "second"), false, false),
             // The limits failed, but Codex still said who is signed in.
             (failure(user: "first"), true, true), (failure(user: "second"), false, false),
             (failure(.quotaUnavailable, workspace: "shared"), true, true),
@@ -1560,13 +1564,20 @@ struct QuotaLogicChecks {
             precondition((app.display.accountUsage != nil) == keepsHistory, "\(change)")
             precondition((app.makePanel().codexHistoryVisit == visit) == keepsPage, "A selected day must go too.")
             // Another account's limits and resets are as wrong as its history.
-            precondition(change.error == nil || (app.display.reading != nil) == keepsHistory, "\(change)")
+            let accepted = change.error == nil && change.afterward != "second"
+            precondition(accepted || (app.display.reading != nil) == keepsHistory, "\(change)")
         }
         // Limits stay when the last reading never named its user, but its history could be anyone's.
         try await refresh(Next(user: nil))
         precondition(app.display.accountUsage != nil)
         try await refresh(failure(user: "second"))
         precondition(app.display.accountUsage == nil && app.display.reading != nil)
+        for (user, keepsLimits) in [("first", true), ("second", false)] {
+            try await refresh(Next(user: nil, afterward: "first"))
+            precondition(app.display.accountUsage != nil)
+            try await refresh(failure(user: user))
+            precondition(app.display.accountUsage == nil && (app.display.reading != nil) == keepsLimits)
+        }
         print("Codex history and its open page never pass to another user, an unidentified user or a signed-out Mac.")
     }
 
@@ -1582,12 +1593,15 @@ struct QuotaLogicChecks {
                 #"{"summary":{"lifetimeTokens":100},"dailyUsageBuckets":[{"startDate":"2026-09-06","tokens":5},{"startDate":"2026-04-30","tokens":3}]}"#
                     .utf8))
         let older = usage.periods[1].end
-        func reading(user: String? = "first", workspace: String = "shared") -> QuotaReading {
+        func reading(
+            user: String? = "first", afterward: String? = nil, workspace: String = "shared"
+        ) -> QuotaReading {
             var reading = QuotaReading(
                 fetchedAt: Date(), windows: [.init(minutes: 300, remaining: 31, resetsAt: nil)],
                 resetCredits: .init(availableCount: 2), resetAccountFingerprint: workspace,
                 resetCountOnlyFingerprint: user.map { workspace + $0 })
             reading.usageUserFingerprint = user
+            reading.userNamedAfterward = afterward
             reading.accountUsage = usage
             return reading
         }
@@ -1686,6 +1700,8 @@ struct QuotaLogicChecks {
         for (label, result, keeps) in [
             ("same user", .success(reading()), true), ("unconfirmed user", .success(reading(user: nil)), true),
             ("second user", .success(reading(user: "second")), false),
+            ("same user, named last", .success(reading(user: nil, afterward: "first")), true),
+            ("second user, named last", .success(reading(user: nil, afterward: "second")), false),
             ("other workspace", .success(reading(workspace: "other")), false),
             (
                 "failure naming the second user",

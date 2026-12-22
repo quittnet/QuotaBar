@@ -567,6 +567,14 @@ enum CoreChecks {
             let reading = try read(scenario, expectsUserRead: true)
             precondition(reading.windows.count == 1 && reading.usageUserFingerprint == nil, scenario)
         }
+        // A user named only after the report can't claim it, but still shows who is signed in now.
+        for (scenario, user) in [("unnamedThenOtherUser", otherUser), ("lateLookupMalformed", countOnly)] {
+            let reading = try read(scenario, expectsUserRead: true)
+            precondition(reading.accountUsage != nil && reading.resetCountOnlyFingerprint == nil, scenario)
+            precondition(
+                reading.usageUserFingerprint == nil && reading.lastNamedUser == user.usageUserFingerprint, scenario)
+        }
+        precondition(countOnly.userNamedAfterward == nil && countOnly.lastNamedUser == usageUser)
         // A slow first answer that names the same user is as good as a prompt one.
         let late = try read("lateLookupSameUser", expectsUserRead: true)
         precondition(late.accountUsage != nil && late.usageUserFingerprint == usageUser)
@@ -771,10 +779,10 @@ enum CoreChecks {
             "signedOutAfterUsage": "quotaSignedOut", "otherUserAfterUsage": "otherUser",
             "lookupFailedAtUsage": "userLookupFailed", "lateLookupSignedOut": "quotaSignedOut",
             "lateLookupOtherUser": "otherUser", "lateLookupWasSignedOut": "otherUser",
-            "unnamedSignedOut": "quotaSignedOut",
+            "unnamedSignedOut": "quotaSignedOut", "unnamedThenOtherUser": "otherUser",
             "lookupFailedAfterUsage": "userLookupFailed",
         ]
-        var signIn = scenario == "unnamedSignedOut" ? "userLookupFailed" : scenario
+        var signIn = scenario.hasPrefix("unnamed") ? "userLookupFailed" : scenario
         var lookups: [Int] = []
         while let line = readLine() {
             let data = Data(line.utf8)
@@ -898,10 +906,18 @@ enum CoreChecks {
                     lookups.append(id)
                     guard lookups.count == 2 else { break }
                     precondition(lookups[0] != lookups[1], "Two lookups share an ID")
-                    try reply(
-                        scenario == "lateLookupWasSignedOut"
-                            ? #"{"id":\#(lookups[0]),"result":{"requiresOpenaiAuth":true,"account":null}}"#
-                            : #"{"id":\#(lookups[0]),"result":{"account":{"type":"chatgpt"},"userId":"fixture-user"}}"#)
+                    switch scenario {
+                    case "lateLookupWasSignedOut":
+                        try reply(#"{"id":\#(lookups[0]),"result":{"requiresOpenaiAuth":true,"account":null}}"#)
+                    case "lateLookupMalformed":
+                        // A reply can't both fail and succeed, however late it is.
+                        try reply(
+                            #"{"id":\#(lookups[0]),"error":{"code":-32603,"message":"Unavailable"},"result":{"requiresOpenaiAuth":true,"account":null}}"#
+                        )
+                    default:
+                        try reply(
+                            #"{"id":\#(lookups[0]),"result":{"account":{"type":"chatgpt"},"userId":"fixture-user"}}"#)
+                    }
                 }
                 switch signIn {
                 case "signedOutBadUser":
