@@ -25,7 +25,7 @@ struct CodexAccountHistory: View {
             HistoryStatGrid(stats: stats)
             if localPartial, usage.periods.first?.days.contains(where: \.thisMacOnly) == true {
                 Text("* Partial. Some records on this Mac couldn’t be read.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.caption)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("account-local-partial")
             }

@@ -54,7 +54,7 @@ struct HistoryOverview<Accessory: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 2) {
                     Text(verbatim: selected?.label ?? title)
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(.caption)
                         .accessibilityHidden(true)
                     Spacer(minLength: 0)
                     accessory
@@ -76,7 +76,7 @@ struct HistoryOverview<Accessory: View>: View {
         return HStack(alignment: .firstTextBaseline, spacing: 5) {
             Text(verbatim: amount).font(.system(size: 24, weight: .semibold))
             if let suffix {
-                Text(verbatim: suffix).font(.callout).foregroundStyle(.secondary)
+                Text(verbatim: suffix).font(.callout).foregroundStyle(.caption)
             }
         }
         .lineLimit(1)
@@ -114,7 +114,7 @@ struct HistoryStatGrid: View {
 
     private func tile(_ stat: HistoryStat) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(verbatim: stat.label).font(.subheadline).foregroundStyle(.secondary)
+            Text(verbatim: stat.label).font(.subheadline).foregroundStyle(.caption)
             Text(verbatim: stat.value).font(.system(size: 14, weight: .semibold))
         }
         .lineLimit(1)
@@ -162,7 +162,7 @@ private struct DailyTokenChart: View {
                 Spacer(minLength: 8)
                 Text(verbatim: lastDayLabel)
             }
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.caption).foregroundStyle(.caption)
         }
         .focusable()
         .focused($focused)
@@ -206,7 +206,7 @@ private struct DailyTokenChart: View {
                         if index == peak {
                             // The tallest bar gives the chart its scale.
                             Text(verbatim: HistoryText.compact(maximum))
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(.caption)
                                 .fixedSize()
                                 .frame(height: Self.peakLabelHeight, alignment: .top)
                         }

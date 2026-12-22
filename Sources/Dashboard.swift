@@ -245,7 +245,8 @@ struct Dashboard: View {
             .fixedSize(horizontal: false, vertical: true)
             .scaleEffect(contentScale)
         } else {
-            usagePage.accessibilityHidden(!isPresented)
+            usagePage.environment(\.onTintedGlass, dropdownAppearance == .glass)
+                .accessibilityHidden(!isPresented)
         }
     }
 
@@ -256,7 +257,7 @@ struct Dashboard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Offline").font(.headline)
                         Text("Limits will refresh when you reconnect.")
-                            .font(.callout).foregroundStyle(.secondary)
+                            .font(.callout).foregroundStyle(.caption)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } icon: {
@@ -327,7 +328,7 @@ struct Dashboard: View {
     @ViewBuilder
     private func dailySection(_ summary: Summary) -> some View {
         if let daily = summary.dailyUsage(mode: dailyUsageMode) {
-            let label = Text("Today").foregroundStyle(.secondary)
+            let label = Text("Today").foregroundStyle(.caption)
             let value = Text(verbatim: daily).monospacedDigit()
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
@@ -379,7 +380,7 @@ struct Dashboard: View {
             Spacer()
             if offline, let time = summary.lastReport {
                 Text(verbatim: "Last report " + time)
-                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    .font(.caption).foregroundStyle(.caption).monospacedDigit()
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -400,7 +401,7 @@ struct Dashboard: View {
             }
             .font(.callout)
         } else if let restriction = display.restrictionMessage {
-            Text(restriction).font(.callout).foregroundStyle(.secondary)
+            Text(restriction).font(.callout).foregroundStyle(.caption)
         } else if offline {
             let saved = summary.savedLimits
             VStack(alignment: .leading, spacing: 4) {
@@ -419,11 +420,11 @@ struct Dashboard: View {
         } else if let failure, !display.refreshing {
             Label(failure, systemImage: "exclamationmark.circle")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.caption)
                 .fixedSize(horizontal: false, vertical: true)
         } else if display.stale {
             Text(display.refreshing ? "Checking your limits…" : "Current limit unavailable")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(.caption)
         } else if display.windows.isEmpty {
             Text(
                 display.refreshing
@@ -432,7 +433,7 @@ struct Dashboard: View {
                         ? "No current Claude limit reported" : "Usage unavailable")
             )
             .font(.callout)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.caption)
         } else {
             ForEach(Array(display.windows.enumerated()), id: \.offset) { index, window in
                 if index > 0 { Divider().padding(.vertical, 13) }
@@ -500,7 +501,7 @@ struct Dashboard: View {
                 .id(codexHistoryVisit)
                 .padding(.top, 3)
                 if let tokenFailure {
-                    Text(tokenFailure).font(.caption).foregroundStyle(.secondary)
+                    Text(tokenFailure).font(.caption).foregroundStyle(.caption)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
@@ -527,7 +528,7 @@ struct Dashboard: View {
                         : "Fetching the latest reading from Codex."
                 )
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.caption)
                 .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -538,7 +539,7 @@ struct Dashboard: View {
                     Text("Usage resets").font(.headline).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
                     if let resetCountText {
-                        Text(resetCountText).font(.callout).foregroundStyle(.secondary)
+                        Text(resetCountText).font(.callout).foregroundStyle(.caption)
                             .help("Available Codex usage resets")
                     }
                     if showsUseResetButton {
@@ -578,7 +579,7 @@ struct Dashboard: View {
                         .accessibilityLabel(QuotaDisplay.refreshCountdown(remaining))
                         .font(.caption)
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.caption)
                         .fixedSize()
                 }
             }
@@ -605,6 +606,7 @@ struct Dashboard: View {
         }
         .padding(.horizontal, dropdownAppearance == .glass ? 21 : 17)
         .padding(.bottom, 12)
+        .environment(\.onTintedGlass, dropdownAppearance == .glass)
     }
 
     private func navigationHeader(backTo parent: Page) -> some View {
@@ -920,7 +922,7 @@ struct Dashboard: View {
             }
         }
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.caption)
         .help(status)
     }
 
@@ -950,7 +952,7 @@ struct Dashboard: View {
                         ? "QuotaBar will send the original request ID again. Check the outcome in Codex if you’re unsure whether it was applied."
                         : "This spends one reset if Codex can restore an eligible usage limit."
                 )
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(.caption)
                 .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
@@ -962,22 +964,22 @@ struct Dashboard: View {
                 if resetPhase != .storageUnavailable && resetPhase != .busy {
                     if resetBalanceUnconfirmed {
                         Text("Waiting for Codex to confirm the reset balance.").font(.callout).foregroundStyle(
-                            .secondary)
+                            .caption)
                     } else if display.stale && display.reading?.resetCredits != nil {
-                        Text("Refresh to check your reset balance.").font(.callout).foregroundStyle(.secondary)
+                        Text("Refresh to check your reset balance.").font(.callout).foregroundStyle(.caption)
                     } else if let nextExpiry = display.reading?.resetCredits?.nextExpiration(at: display.now) {
                         // The count sits beside Use Reset on the heading row; the expiry gets its own line.
                         Text("Next known expiry " + nextExpiry.formatted(.dateTime.month(.abbreviated).day()))
-                            .font(.callout).foregroundStyle(.secondary)
+                            .font(.callout).foregroundStyle(.caption)
                             .help("Expires " + nextExpiry.formatted(date: .long, time: .shortened))
                     }
                 }
                 if let resetNotice {
-                    Text(resetNotice).font(.callout).foregroundStyle(.secondary)
+                    Text(resetNotice).font(.callout).foregroundStyle(.caption)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let hint = disabledResetHint {
-                    Text(hint).font(.callout).foregroundStyle(.secondary)
+                    Text(hint).font(.callout).foregroundStyle(.caption)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if canReviewReset { Button("Review Saved Reset…", action: reviewReset) }
@@ -1014,7 +1016,7 @@ struct Dashboard: View {
                     Text(
                         "Partial history. Unreadable, oversized or conflicting records can leave gaps in these totals."
                     )
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(.caption)
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 if tokens.hasRetainedUsage || (!showSpend && tokens.claudeStatsLifetime != nil) {
@@ -1030,16 +1032,16 @@ struct Dashboard: View {
                                 ? "Retained token history is unavailable or incomplete."
                                 : "No token usage records found."
                     )
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.caption)
                 }
             } else if isPresented && tokenFailure == nil {
                 HStack(spacing: 7) {
                     ProgressView().controlSize(.mini)
-                    Text("Counting local history…").font(.callout).foregroundStyle(.secondary)
+                    Text("Counting local history…").font(.callout).foregroundStyle(.caption)
                 }
             }
             if let tokenFailure {
-                Text(tokenFailure).font(.callout).foregroundStyle(.secondary)
+                Text(tokenFailure).font(.callout).foregroundStyle(.caption)
             }
         }
     }
@@ -1055,7 +1057,7 @@ struct Dashboard: View {
                     .accessibilityHidden(true)
                 Spacer()
                 if expired {
-                    Text("Awaiting update").font(.callout).foregroundStyle(.secondary)
+                    Text("Awaiting update").font(.callout).foregroundStyle(.caption)
                         .accessibilityLabel(name + ", awaiting update")
                 } else {
                     let switchHint = display.percentageMode == .remaining ? "Show amount used" : "Show amount left"
@@ -1066,7 +1068,7 @@ struct Dashboard: View {
                             Text(display.formattedPercentage(for: window))
                                 .font(.system(size: 21, weight: .semibold)).monospacedDigit()
                             Text(display.percentageMode == .remaining ? "left" : "used")
-                                .font(.callout).foregroundStyle(.secondary)
+                                .font(.callout).foregroundStyle(.caption)
                         }
                         .contentShape(Rectangle())
                     }
@@ -1132,12 +1134,12 @@ struct Dashboard: View {
         countdown: String, spokenCountdown: String, forecast: String?, warns: Bool, accessibleName: String
     ) -> some View {
         let countdownText = Text(countdown)
-            .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+            .font(.callout).monospacedDigit().foregroundStyle(.caption)
             .accessibilityLabel(accessibleName + ". " + spokenCountdown)
         let forecastText = forecast.map { text in
             Text(QuotaDisplay.shortPaceForecastText(text))
                 .font(.callout.weight(warns ? .medium : .regular)).monospacedDigit()
-                .foregroundStyle(warns ? .primary : .secondary)
+                .foregroundStyle(warns ? AnyShapeStyle(.primary) : AnyShapeStyle(.caption))
                 .help(text + ". This is an estimate.")
                 .accessibilityLabel(accessibleName + ". " + text + ". Estimate.")
                 .accessibilityIdentifier("pace-forecast")
@@ -1370,6 +1372,28 @@ private struct MenuBarPreview: View {
     }
 }
 
+private struct OnTintedGlassKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var onTintedGlass: Bool {
+        get { self[OnTintedGlassKey.self] }
+        set { self[OnTintedGlassKey.self] = newValue }
+    }
+}
+
+/// Gray supporting text in the dropdown. The system gray is too faint on tinted glass, so it is stronger there.
+struct CaptionStyle: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> AnyShapeStyle {
+        environment.onTintedGlass ? AnyShapeStyle(Color.primary.opacity(0.76)) : AnyShapeStyle(.secondary)
+    }
+}
+
+extension ShapeStyle where Self == CaptionStyle {
+    static var caption: CaptionStyle { .init() }
+}
+
 struct ProviderGlass: View {
     let provider: UsageProvider
     @Environment(\.colorScheme) private var scheme
@@ -1382,11 +1406,11 @@ struct ProviderGlass: View {
         let dark = scheme == .dark
         let increased = contrast == .increased
 
-        shape.fill(dark ? Color(white: 0.11).opacity(0.84) : .white.opacity(0.69))
+        shape.fill(dark ? Color(white: 0.07).opacity(0.88) : .white.opacity(0.69))
             .overlay {
                 shape.fill(
                     LinearGradient(
-                        colors: [tint.opacity(dark ? 0.28 : 0.17), tint.opacity(dark ? 0.09 : 0.055)],
+                        colors: [tint.opacity(dark ? 0.24 : 0.24), tint.opacity(dark ? 0.09 : 0.11)],
                         startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             .overlay {
@@ -1629,7 +1653,7 @@ struct TokenHistoryTable: View {
                         Text("* Partial estimate. A dash means cost is unavailable.")
                     }
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.caption)
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
