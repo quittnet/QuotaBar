@@ -476,7 +476,9 @@ enum CoreChecks {
             ("quotaMissingIdentityField", .requestFailed, nil, nil), ("quotaRejected", .requestFailed, nil, true),
             ("quotaOtherUser", .requestFailed, nil, false), ("quotaUnknownIdentity", .requestFailed, nil, nil),
             ("quotaStall", .timedOut, nil, nil), ("quotaDropped", .transportFailed, nil, nil),
-            ("quotaMalformed", .invalidResponse, nil, true), ("quotaPartialEOF", .transportFailed, nil, nil),
+            ("quotaMalformed", .invalidResponse, nil, true), ("quotaUnreadable", .invalidResponse, true, true),
+            ("quotaUnreadableOtherAccount", .invalidResponse, false, true),
+            ("quotaPartialEOF", .transportFailed, nil, nil),
             ("quotaUnrelatedEOF", .transportFailed, nil, nil), ("emptySignedOut", .signInRequired, nil, nil),
             ("emptyOtherAccount", .quotaUnavailable, false, false), ("emptyUnknownUser", .quotaUnavailable, true, nil),
             ("emptyNoWorkspace", .quotaUnavailable, nil, true),
@@ -666,6 +668,11 @@ enum CoreChecks {
                 case "quotaDropped": return
                 case "quotaStall": break
                 case "quotaMalformed": try reply(#"{"id":2,"result":"bad"}"#)
+                case "quotaUnreadable", "quotaUnreadableOtherAccount":
+                    let account = scenario == "quotaUnreadable" ? "fixture-account" : "different-account"
+                    try reply(
+                        #"{"id":2,"result":{"ordinaryUsageAllowed":"bad","rateLimits":{"primary":{"usedPercent":50}},"accountId":"\#(account)"}}"#
+                    )
                 case "emptySignedOut", "emptyUnknownUser":
                     try reply(#"{"id":2,"result":{"rateLimits":{},"accountId":"fixture-account"}}"#)
                 case "emptyOtherAccount":

@@ -58,11 +58,10 @@ struct QuotaReading: Sendable {
         resetAccountFingerprint == other.resetAccountFingerprint && usageUserFingerprint == other.usageUserFingerprint
     }
 
-    /// What can stay on screen after a failed refresh that still confirmed who is signed in.
-    func kept(after failure: CodexReadFailure) -> QuotaReading? {
+    /// What can stay on screen once Codex confirms the workspace, the user or both.
+    func kept(forWorkspace workspace: String?, user: String?) -> QuotaReading? {
         let confirmed = [
-            (now: failure.workspace, before: resetAccountFingerprint),
-            (now: failure.user, before: usageUserFingerprint),
+            (now: workspace, before: resetAccountFingerprint), (now: user, before: usageUserFingerprint),
         ].filter { $0.now != nil }
         if confirmed.contains(where: { $0.before != nil && $0.before != $0.now }) { return nil }
         var reading = self
@@ -140,15 +139,18 @@ enum QuotaSource: Sendable {
         do {
             return try withTransport(executable: executable, timeout: timeout) { transport in
                 try transport.send(#"{"id":2,"method":"account/rateLimits/read"}"#)
-                let response: RateLimitsResponse
+                let reply: RateLimitsReply
                 do {
-                    response = try transport.receive(id: 2)
+                    reply = try transport.receive(id: 2)
                 } catch is RPCError {
                     throw transport.quotaReadFailure(.requestFailed)
                 } catch QuotaError.invalidResponse {
                     throw transport.quotaReadFailure(.invalidResponse)
                 }
-                let workspace = response.resetAccountFingerprint
+                let workspace = reply.workspace
+                guard let response = reply.limits else {
+                    throw transport.quotaReadFailure(.invalidResponse, workspace: workspace)
+                }
                 guard response.hasReading else {
                     throw transport.quotaReadFailure(.quotaUnavailable, workspace: workspace)
                 }
@@ -567,6 +569,17 @@ private func fingerprint(_ input: String) -> String {
     SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
 }
 
+/// Reads the workspace on its own, so limits that can't be read still show which account sent them.
+private struct RateLimitsReply: Decodable {
+    let workspace: String?
+    let limits: RateLimitsResponse?
+
+    init(from decoder: Decoder) {
+        workspace = RateLimitsResponse.accountFingerprint(from: decoder)
+        limits = try? RateLimitsResponse(from: decoder)
+    }
+}
+
 struct RateLimitsResponse: Decodable {
     private let windows: [QuotaWindow]
     let ordinaryUsageAllowed: Bool?
@@ -608,13 +621,15 @@ struct RateLimitsResponse: Decodable {
             ? false : try values.decodeIfPresent(Bool.self, forKey: .ordinaryUsageAllowed)
         let credits = try? values.decode(ResetCreditsSummary.self, forKey: .rateLimitResetCredits)
         quotaResetCredits = credits?.quotaResetCredits
-        if let accountId = try? values.decode(String.self, forKey: .accountId),
+        resetAccountFingerprint = Self.accountFingerprint(from: decoder)
+    }
+
+    fileprivate static func accountFingerprint(from decoder: Decoder) -> String? {
+        guard let values = try? decoder.container(keyedBy: CodingKeys.self),
+            let accountId = try? values.decode(String.self, forKey: .accountId),
             !accountId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
-            resetAccountFingerprint = fingerprint(accountId)
-        } else {
-            resetAccountFingerprint = nil
-        }
+        else { return nil }
+        return fingerprint(accountId)
     }
 
     struct Snapshot: Decodable {

@@ -11,6 +11,7 @@ struct QuotaLogicChecks {
         try await checkResetPollingAfterRelaunch()
         try await checkResetNoticeOnSignOut()
         try await checkHistoryPageOwner()
+        try await checkHistoryAfterAccountChange()
         checkMenuBarLimitsSetting()
         checkMenuBarLayoutSetting()
         try await checkDashboardStatus()
@@ -1567,6 +1568,139 @@ struct QuotaLogicChecks {
         try await refresh(failure(user: "second"))
         precondition(app.display.accountUsage == nil && app.display.reading != nil)
         print("Codex history and its open page never pass to another user, an unidentified user or a signed-out Mac.")
+    }
+
+    /// An account change can surface outside a finished refresh. The refresh that follows may never succeed.
+    static func checkHistoryAfterAccountChange() async throws {
+        let suite = testPreferencesDomain()
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("codex", forKey: "providerSelection")
+        let usage = try JSONDecoder().decode(
+            CodexAccountUsage.self,
+            from: Data(
+                #"{"summary":{"lifetimeTokens":100},"dailyUsageBuckets":[{"startDate":"2026-09-06","tokens":5},{"startDate":"2026-04-30","tokens":3}]}"#
+                    .utf8))
+        let older = usage.periods[1].end
+        func reading(user: String? = "first", workspace: String = "shared") -> QuotaReading {
+            var reading = QuotaReading(
+                fetchedAt: Date(), windows: [.init(minutes: 300, remaining: 31, resetsAt: nil)],
+                resetCredits: .init(availableCount: 2), resetAccountFingerprint: workspace,
+                resetCountOnlyFingerprint: user.map { workspace + $0 })
+            reading.usageUserFingerprint = user
+            reading.accountUsage = usage
+            return reading
+        }
+        struct Reads {
+            var result: Result<QuotaReading, any Error>
+            var holds = false
+            var started = false
+        }
+        let reads = OSAllocatedUnfairLock(initialState: Reads(result: .success(reading())))
+        let release = DispatchSemaphore(value: 0)
+        func launch(_ store: UsageResets) -> AppDelegate {
+            AppDelegate(
+                resetStore: store, defaults: defaults, monitorNetwork: false,
+                readCodex: { _ in
+                    let (result, holds) = reads.withLock { state in
+                        let read = (state.result, state.holds)
+                        state.started = true
+                        // Every read after a held one loses its connection.
+                        if state.holds { state = Reads(result: .failure(QuotaError.transportFailed), started: true) }
+                        return read
+                    }
+                    if holds { release.wait() }
+                    return try result.get()
+                }, redeem: { _ in preconditionFailure("The outcome is supplied by the check") })
+        }
+        func settle(_ app: AppDelegate) async throws {
+            let end = ContinuousClock.now.advanced(by: .seconds(4))
+            while app.display.refreshing, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(5)) }
+            precondition(!app.display.refreshing)
+        }
+        func openHistory(_ app: AppDelegate) async throws -> UInt64 {
+            let current = reading()
+            reads.withLock { $0 = Reads(result: .success(current)) }
+            app.networkChanged(available: false)
+            app.networkChanged(available: true)
+            try await settle(app)
+            app.makePanel().selectCodexHistoryEnd(older)
+            precondition(app.display.accountUsage != nil && app.makePanel().codexHistoryEnd == older)
+            return app.makePanel().codexHistoryVisit
+        }
+        func check(_ app: AppDelegate, visit: UInt64, keeps: Bool, _ label: String) {
+            let panel = app.makePanel()
+            precondition((app.display.reading != nil) == keeps && (app.display.accountUsage != nil) == keeps, label)
+            precondition(
+                (panel.codexHistoryEnd == older) == keeps && (panel.codexHistoryVisit == visit) == keeps, label)
+            precondition(keeps || app.display.restrictionMessage == nil, label)
+        }
+
+        for (index, (outcome, retries)) in [
+            (QuotaResetClaimResult.accountChanged, false), (.accountChanged, true), (.failedBeforeSending, false),
+            (.unavailable, false), (.noCredit, false),
+        ].enumerated() {
+            for online in [true, false] {
+                let store = UsageResets(file: URL(fileURLWithPath: "\(suite)-\(index)-\(online).reset"))
+                let app = launch(store)
+                let visit = try await openHistory(app)
+                store.prepare(app.display)
+                precondition(store.begin(app.display) != nil)
+                if retries {
+                    store.finish(.unknown, reading: app.display.reading)
+                    store.prepare(app.display)
+                    precondition(store.begin(app.display) != nil && store.phase == .submitting)
+                }
+                reads.withLock { $0.result = .failure(QuotaError.transportFailed) }
+                if !online { app.networkChanged(available: false) }
+                app.finishReset(outcome)
+                let keeps = outcome != .accountChanged
+                let label = "\(outcome), retries \(retries), online \(online)"
+                check(app, visit: visit, keeps: keeps, label + ", before its refresh")
+                try await settle(app)
+                check(app, visit: visit, keeps: keeps, label)
+                if !keeps {
+                    precondition(store.notice?.contains(retries ? "account" : "account changed") == true, label)
+                }
+                // A saved request still waits for its own account.
+                precondition((store.phase == .uncertain) == retries, label)
+            }
+        }
+
+        let app = launch(UsageResets(file: URL(fileURLWithPath: suite + ".reset")))
+        for (label, result, keeps) in [
+            ("same user", .success(reading()), true), ("unconfirmed user", .success(reading(user: nil)), true),
+            ("second user", .success(reading(user: "second")), false),
+            ("other workspace", .success(reading(workspace: "other")), false),
+            (
+                "failure naming the second user",
+                .failure(CodexReadFailure(error: .requestFailed, workspace: nil, user: "second")), false
+            ),
+            (
+                "failure naming the same user",
+                .failure(CodexReadFailure(error: .requestFailed, workspace: nil, user: "first")), true
+            ),
+            ("sign-out", .failure(QuotaError.signInRequired), false),
+            ("API key", .failure(QuotaError.subscriptionRequired(.apiKey)), false),
+            ("timeout", .failure(QuotaError.timedOut), true),
+        ] as [(String, Result<QuotaReading, any Error>, Bool)] {
+            let visit = try await openHistory(app)
+            reads.withLock { $0 = Reads(result: result, holds: true) }
+            app.makePanel().refresh()
+            let end = ContinuousClock.now.advanced(by: .seconds(4))
+            while !reads.withLock({ $0.started }), ContinuousClock.now < end {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            precondition(reads.withLock { $0.started })
+            // The network drops and returns, so this read's result is replaced by one that fails.
+            app.networkChanged(available: false)
+            app.networkChanged(available: true)
+            release.signal()
+            try await settle(app)
+            precondition(app.display.failed, label)
+            check(app, visit: visit, keeps: keeps, "Replaced read: " + label)
+        }
+        print("A reset or replaced refresh that found another account cleared the last one's history at once.")
     }
 
     static func checkMenuBarLimitsSetting() {

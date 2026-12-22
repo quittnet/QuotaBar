@@ -757,6 +757,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func finishReset(_ outcome: QuotaResetClaimResult) {
         resets.finish(outcome, reading: codex.reading)
+        // The last reading may be someone else's now, and the refresh that would replace it can fail.
+        if outcome == .accountChanged { clearCodexReading() }
         if networkAvailable == false {
             updateViews()
         } else {
@@ -1274,6 +1276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let requestedTrigger = state.refreshTrigger
             state.refreshTrigger = nil
             guard generation == state.generation, requestedTrigger == trigger else {
+                if source == .codex { removeOtherCodexAccount(after: result) }
                 updateViews()
                 let scheduledFollowUp = trigger == .legacyCache && requestedTrigger == .scheduled
                 refresh(source: source, trigger: scheduledFollowUp ? .scheduled : .standard)
@@ -1343,25 +1346,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .signInRequired?, .subscriptionRequired?:
                     // A verified sign-out or non-subscription session ends the previous subscription account.
                     state.accountIssue = quotaError
-                    state.reading = nil
-                    resetCodexHistorySelection()
-                    state.restrictionUnconfirmed = false
-                    resets.clearUnverifiedBalanceNotice(for: nil)
+                    clearCodexReading()
                     transientCodexFailure = false
                 case .codexNotFound?, .quotaUnavailable?: transientCodexFailure = false
                 default: transientCodexFailure = source == .codex && !state.missingCLI
                 }
-                if let codexFailure, let previous = state.reading {
-                    // The limits failed, but Codex named the account. Nothing from another account may stay.
-                    state.reading = previous.kept(after: codexFailure)
-                    if previous.accountUsage != nil, state.reading?.accountUsage == nil {
-                        resetCodexHistorySelection()
-                    }
-                    if state.reading == nil {
-                        state.restrictionUnconfirmed = false
-                        resets.clearUnverifiedBalanceNotice(for: nil)
-                    }
-                }
+                if codexFailure != nil { removeOtherCodexAccount(after: result) }
                 if !transientCodexFailure {
                     state.consecutiveFailures = 0
                 } else if !checkingResetBalance {
@@ -1393,6 +1383,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+    }
+
+    private func clearCodexReading() {
+        resetCodexHistorySelection()
+        codex.reading = nil
+        codex.restrictionUnconfirmed = false
+        resets.clearUnverifiedBalanceNotice(for: nil)
+    }
+
+    /// Nothing from another account may stay once Codex names the one signed in. That holds when the limits
+    /// failed, and when a newer refresh replaces this result, because that refresh can fail too.
+    private func removeOtherCodexAccount(after result: Result<QuotaReading?, Error>) {
+        guard let previous = codex.reading else { return }
+        let kept: QuotaReading?
+        switch result {
+        case .success(let reading):
+            kept = previous.kept(forWorkspace: reading?.resetAccountFingerprint, user: reading?.usageUserFingerprint)
+        case .failure(let failure as CodexReadFailure):
+            kept = previous.kept(forWorkspace: failure.workspace, user: failure.user)
+        case .failure(QuotaError.signInRequired), .failure(QuotaError.subscriptionRequired(_)): kept = nil
+        case .failure: return
+        }
+        guard let kept else { return clearCodexReading() }
+        if previous.accountUsage != nil, kept.accountUsage == nil { resetCodexHistorySelection() }
+        codex.reading = kept
     }
 
     private static let restrictionsKey = "restrictedCodexAccounts"
