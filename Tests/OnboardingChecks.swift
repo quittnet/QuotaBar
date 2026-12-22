@@ -55,7 +55,7 @@ struct OnboardingChecks {
                 return Date()
             },
             readCodex: { _ in try fixture.read(.codex) }, readClaude: { try fixture.read(.claude) },
-            redeem: { _ in preconditionFailure("Unexpected reset") })
+            redeem: { _, _ in preconditionFailure("Unexpected reset") })
         app.delegate = controller
         var refreshed = false
         var openedCoveringPage = false

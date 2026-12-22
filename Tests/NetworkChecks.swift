@@ -112,7 +112,7 @@ enum NetworkChecks {
         let controller = AppDelegate(
             resetStore: UsageResets(file: root.appendingPathComponent("pending.json")), defaults: preferences,
             monitorNetwork: false, readCodex: { _ in try readings.codex() }, readClaude: { try disabledClaude.read() },
-            redeem: { _ in preconditionFailure("Unexpected reset") })
+            redeem: { _, _ in preconditionFailure("Unexpected reset") })
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.delegate = controller
@@ -225,7 +225,7 @@ enum NetworkChecks {
                         resetStore: UsageResets(file: root.appendingPathComponent("pending-race.json")),
                         defaults: preferences, monitorNetwork: false,
                         readCodex: { _ in try launchRace.codex() }, readClaude: { nil },
-                        redeem: { _ in preconditionFailure("Unexpected reset") })
+                        redeem: { _, _ in preconditionFailure("Unexpected reset") })
                     raceController = next
                     next.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
                     stage = 8
@@ -250,7 +250,7 @@ enum NetworkChecks {
                         resetStore: UsageResets(file: root.appendingPathComponent("pending-retry.json")),
                         defaults: preferences, monitorNetwork: false,
                         readCodex: { _ in try transient.read() }, readClaude: { nil },
-                        redeem: { _ in preconditionFailure("Unexpected reset") })
+                        redeem: { _, _ in preconditionFailure("Unexpected reset") })
                     retryController = retry
                     retry.applicationDidFinishLaunching(
                         Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -297,7 +297,7 @@ enum NetworkChecks {
                         defaults: preferences, monitorNetwork: false,
                         readCodex: { _ in ClaudeNetworkReadings.reading(75) },
                         readClaude: { try claudeReadings.read() },
-                        redeem: { _ in preconditionFailure("Unexpected reset") })
+                        redeem: { _, _ in preconditionFailure("Unexpected reset") })
                     claudeController = claude
                     claude.applicationDidFinishLaunching(
                         Notification(name: NSApplication.didFinishLaunchingNotification))

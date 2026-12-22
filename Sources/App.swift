@@ -102,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let readClaudeConnectionStatus: @Sendable () -> (status: ClaudeConnection.Status, managed: Bool)
     private let performClaudeConnectionChange: @Sendable (Bool) throws -> Void
     private let resets: UsageResets
-    private let redeem: @Sendable (ResetAttempt) -> QuotaResetClaim
+    private let redeem: @Sendable (_ attempt: ResetAttempt, _ isRetry: Bool) -> QuotaResetClaim
 
     private var claudeConnectionStatus = ClaudeConnection.Status.notConfigured
     private var claudeConnectionCheck: Task<Void, Never>?
@@ -130,10 +130,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         performClaudeConnectionChange: @escaping @Sendable (Bool) throws -> Void = { disconnect in
             if disconnect { try ClaudeConnection.disconnect() } else { try ClaudeConnection.connect() }
         },
-        redeem: @escaping @Sendable (ResetAttempt) -> QuotaResetClaim = { attempt in
+        redeem: @escaping @Sendable (_ attempt: ResetAttempt, _ isRetry: Bool) -> QuotaResetClaim = {
+            attempt, isRetry in
             QuotaSource.claimReset(
                 idempotencyKey: attempt.key, creditID: attempt.creditID,
-                accountFingerprint: attempt.accountFingerprint, userFingerprint: attempt.userFingerprint)
+                accountFingerprint: attempt.accountFingerprint, userFingerprint: attempt.userFingerprint,
+                isRetry: isRetry)
         }
     ) {
         networkMonitor = monitorNetwork ? NetworkChanges() : nil
@@ -749,8 +751,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         invalidate(.codex)
         updateViews()
         let redeem = self.redeem
+        let isRetry = resets.retryingSubmission
         Task {
-            let claim = await Task.detached(priority: .userInitiated) { redeem(attempt) }.value
+            let claim = await Task.detached(priority: .userInitiated) { redeem(attempt, isRetry) }.value
             finishReset(claim.result, account: claim.account)
         }
     }

@@ -487,6 +487,9 @@ enum CoreChecks {
             ("signedOutNoWorkspace", .signInRequired, nil, nil),
             ("apiKeyAfterLimits", .subscriptionRequired(.apiKey), nil, nil),
             ("quotaOtherUserBadFlag", .requestFailed, nil, false),
+            // A model provider beside a ChatGPT login can't explain a failure that has nothing to do with the login.
+            ("bedrockServiceDown", .requestFailed, nil, nil), ("gcpServiceDown", .requestFailed, nil, nil),
+            ("bedrockEmptyLimits", .quotaUnavailable, true, nil),
         ] as [(String, QuotaError, Bool?, Bool?)] {
             let (failure, requests) = try withMock(scenario) { () -> (QuotaError, CodexReadFailure?)? in
                 do {
@@ -572,6 +575,7 @@ enum CoreChecks {
             creditID: String? = nil,
             identity: String? = nil,
             by requester: String? = nil,
+            isRetry: Bool = true,
             confirms: CodexAccount? = nil,
             sends: Bool = true
         ) throws {
@@ -581,6 +585,7 @@ enum CoreChecks {
                     creditID: creditID,
                     accountFingerprint: identity,
                     userFingerprint: requester,
+                    isRetry: isRetry,
                     executable: executable,
                     timeout: ["stall", "ignoresTermination"].contains(scenario) ? .milliseconds(750) : .seconds(5)
                 )
@@ -632,13 +637,14 @@ enum CoreChecks {
         let elsewhere = try read("mismatchedAccount", expectsUserRead: true).resetAccountFingerprint
         let otherUsageUser = otherUser.usageUserFingerprint
         precondition(elsewhere != nil && elsewhere != workspace)
-        for (creditID, owner, requester) in [
-            (originalCredit, workspace, nil), (originalCredit, workspace, usageUser), (nil, user, usageUser),
-        ] as [(String?, String, String?)] {
+        for (creditID, owner, requester, isRetry) in [
+            (originalCredit, workspace, nil, true), (originalCredit, workspace, usageUser, false),
+            (originalCredit, workspace, usageUser, true), (nil, user, usageUser, false), (nil, user, usageUser, true),
+        ] as [(String?, String, String?, Bool)] {
             func refuse(_ scenario: String, _ expected: QuotaResetClaimResult, _ confirms: CodexAccount) throws {
                 try claim(
                     scenario, expected: expected, creditID: creditID, identity: owner, by: requester,
-                    confirms: confirms, sends: false)
+                    isRetry: isRetry, confirms: confirms, sends: false)
             }
             let needsUser = requester != nil
             try refuse("missingAccount", .accountUnconfirmed, .init(user: usageUser))
@@ -655,6 +661,16 @@ enum CoreChecks {
             try refuse("quotaOtherUserBadFlag", .failedBeforeSending, .init(user: otherUsageUser))
             try refuse("quotaSignedOut", .failedBeforeSending, .init(ended: .signInRequired))
             try refuse("quotaApiKey", .failedBeforeSending, .init(ended: .subscriptionRequired(.apiKey)))
+            try refuse("quotaBedrock", .failedBeforeSending, .init(ended: .subscriptionRequired(.amazonBedrock)))
+            try refuse("quotaGCP", .failedBeforeSending, .init(ended: .subscriptionRequired(.gcp)))
+            for scenario in ["bedrockServiceDown", "gcpServiceDown"] {
+                try refuse(scenario, .failedBeforeSending, .init())
+            }
+            // A refresh rejects these limits, so a reset must not go ahead on them.
+            try refuse("emptyLimits", .failedBeforeSending, signedInAccount)
+            try refuse("emptyWindows", .failedBeforeSending, signedInAccount)
+            try refuse(
+                "bedrockEmptyLimits", needsUser ? .accountUnconfirmed : .failedBeforeSending, workspaceOnly)
             for scenario in ["signedOutAfterLimits", "signedOutBadUser"] {
                 try refuse(scenario, .accountChanged, .init(workspace: workspace, ended: .signInRequired))
             }
@@ -670,6 +686,18 @@ enum CoreChecks {
             for scenario in ["signedOut", "missingUser", "userLookupFailed", "signedOutUnproven"] {
                 try refuse(scenario, .accountUnconfirmed, workspaceOnly)
             }
+        }
+        // A new request that doesn't say who asked is held back while Codex could still name them.
+        for (scenario, confirms) in [("reset", signedInAccount), ("userLookupFailed", workspaceOnly)] {
+            try claim(
+                scenario, expected: .accountUnconfirmed, creditID: originalCredit, identity: workspace, isRetry: false,
+                confirms: confirms, sends: false)
+        }
+        // Older versions of Codex never name the user, and neither does Codex with another model provider.
+        for scenario in ["missingUser", "bedrockAfterLimits"] {
+            try claim(
+                scenario, expected: .unknown, creditID: originalCredit, identity: workspace, isRetry: false,
+                confirms: workspaceOnly)
         }
         // A request saved before QuotaBar recorded the user can still be checked in its own workspace.
         for scenario in ["missingUser", "userLookupFailed", "bedrockAfterLimits"] {
@@ -715,7 +743,15 @@ enum CoreChecks {
             case "account/rateLimits/read":
                 let params = request["params"] as? [String: Any]
                 switch scenario {
-                case "quotaSignedOut", "quotaApiKey", "quotaBedrock", "quotaGCP", "quotaFutureAccount",
+                case "quotaApiKey", "quotaBedrock", "quotaGCP":
+                    try reply(
+                        #"{"id":2,"error":{"code":-32600,"message":"chatgpt authentication required to read rate limits"}}"#
+                    )
+                case "bedrockServiceDown", "gcpServiceDown":
+                    try reply(
+                        #"{"id":2,"error":{"code":-32603,"message":"failed to fetch codex rate limits: unavailable"}}"#
+                    )
+                case "quotaSignedOut", "quotaFutureAccount",
                     "quotaRejected", "quotaOtherUser", "quotaUnknownIdentity", "quotaMissingIdentityField",
                     "quotaOtherUserBadFlag":
                     try reply(#"{"id":2,"error":{"code":-32603,"message":"Provider request failed"}}"#)
@@ -736,7 +772,11 @@ enum CoreChecks {
                     try reply(
                         #"{"id":2,"result":{"ordinaryUsageAllowed":"bad","rateLimits":{"primary":{"usedPercent":50}},"accountId":"\#(account)"}}"#
                     )
-                case "emptySignedOut", "emptyUnknownUser":
+                case "emptyWindows":
+                    try reply(
+                        #"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":"bad"}},"accountId":"fixture-account"}}"#
+                    )
+                case "emptySignedOut", "emptyUnknownUser", "emptyLimits", "bedrockEmptyLimits":
                     try reply(#"{"id":2,"result":{"rateLimits":{},"accountId":"fixture-account"}}"#)
                 case "emptyOtherAccount":
                     try reply(#"{"id":2,"result":{"rateLimits":{},"accountId":"different-account"}}"#)
@@ -803,11 +843,11 @@ enum CoreChecks {
                     try reply(#"{"id":3,"result":{"requiresOpenaiAuth":true}}"#)
                 case "quotaApiKey", "apiKeyAfterLimits":
                     try reply(#"{"id":3,"result":{"account":{"type":"apiKey"}}}"#)
-                case "quotaBedrock", "bedrockAfterLimits":
+                case "quotaBedrock", "bedrockAfterLimits", "bedrockServiceDown", "bedrockEmptyLimits":
                     try reply(
                         #"{"id":3,"result":{"account":{"type":"amazonBedrock","usesCodexManagedCredentials":false}}}"#
                     )
-                case "quotaGCP", "gcpAfterLimits":
+                case "quotaGCP", "gcpAfterLimits", "gcpServiceDown":
                     try reply(#"{"id":3,"result":{"account":{"type":"gcp"}}}"#)
                 case "quotaFutureAccount":
                     try reply(#"{"id":3,"result":{"account":{"type":"futureAccount"}}}"#)

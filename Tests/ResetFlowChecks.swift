@@ -919,7 +919,7 @@ enum ResetFlowChecks {
         precondition(store.begin(display("second")) == nil && store.phase == .ready, "The user changed after review")
         store.prepare(first)
         let attempt = try require(store.begin(first))
-        precondition(attempt.creditID == "A" && attempt.userFingerprint == "first")
+        precondition(attempt.creditID == "A" && attempt.userFingerprint == "first" && !store.retryingSubmission)
         store.finish(.unknown, reading: first.reading)
         for (user, notice) in [("second", "original Codex account"), (nil, "verify the account")] {
             let other = display(user)
@@ -932,6 +932,7 @@ enum ResetFlowChecks {
         precondition(returned.notice?.contains("unconfirmed") == true)
         returned.prepare(first)
         precondition(returned.begin(first) == attempt, "The same request must be retried after its owner returns")
+        precondition(returned.retryingSubmission)
         // The outcome belongs to the person who asked for it.
         returned.finish(.noCredit, reading: first.reading)
         precondition(returned.notice != nil)
@@ -953,7 +954,7 @@ enum ResetFlowChecks {
             precondition(old.isRetry && old.canPrepare(current))
             old.prepare(current)
             let retry = try require(old.begin(current))
-            precondition(retry.key == key && retry.userFingerprint == nil)
+            precondition(retry.key == key && retry.userFingerprint == nil && old.retryingSubmission)
             old.finish(.unknown, reading: current.reading)
         }
         print("Only the person who asked for a named reset can retry it, and 1.9.9 requests stay readable.")

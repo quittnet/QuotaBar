@@ -158,8 +158,8 @@ enum QuotaSource: Sendable {
                 let reply: RateLimitsReply
                 do {
                     reply = try transport.receive(id: 2)
-                } catch is RPCError {
-                    throw transport.quotaReadFailure(.requestFailed)
+                } catch let error as RPCError {
+                    throw transport.quotaReadFailure(.requestFailed, loginMissing: error.chatGPTLoginMissing)
                 } catch QuotaError.invalidResponse {
                     throw transport.quotaReadFailure(.invalidResponse)
                 }
@@ -176,7 +176,7 @@ enum QuotaSource: Sendable {
                 // Token history belongs to one user, so confirm who is signed in on every refresh.
                 let identity = try? transport.readIdentity()
                 // The account can end between the two replies. These limits then belong to nobody signed in.
-                if let ended = CodexAccount(identity: identity, limitsRead: true).ended { throw ended }
+                if let ended = CodexAccount(identity: identity).ended { throw ended }
                 let needsResetIdentity =
                     includeCountOnlyIdentity || mayOfferCountOnly || response.ordinaryUsageAllowed == false
                 var reading = try response.reading(
@@ -203,6 +203,7 @@ enum QuotaSource: Sendable {
         creditID: String?,
         accountFingerprint: String?,
         userFingerprint: String? = nil,
+        isRetry: Bool = false,
         executable: URL? = nil,
         timeout: DispatchTimeInterval = .seconds(20)
     ) -> QuotaResetClaim {
@@ -220,21 +221,29 @@ enum QuotaSource: Sendable {
                 do {
                     reply = try transport.receive(id: 2)
                 } catch let error where error is RPCError || error as? QuotaError == .invalidResponse {
-                    account = CodexAccount(identity: try? transport.readIdentity(), limitsRead: false)
+                    account = CodexAccount(
+                        identity: try? transport.readIdentity(),
+                        loginMissing: (error as? RPCError)?.chatGPTLoginMissing == true)
                     throw error
                 }
                 let identity = try? transport.readIdentity()
-                account = CodexAccount(
-                    workspace: reply.workspace, identity: identity, limitsRead: reply.limits != nil)
+                account = CodexAccount(workspace: reply.workspace, identity: identity)
                 guard account.ended == nil else { return .accountChanged }
                 if let userFingerprint, let user = account.user, user != userFingerprint { return .accountChanged }
                 guard let workspace = reply.workspace else { return .accountUnconfirmed }
                 if creditID != nil, workspace != accountFingerprint { return .accountChanged }
-                if creditID == nil || userFingerprint != nil, account.user == nil { return .accountUnconfirmed }
+                if creditID == nil || userFingerprint != nil {
+                    guard account.user != nil else { return .accountUnconfirmed }
+                } else if !isRetry, identity == nil || account.user != nil {
+                    // The saved request doesn't say who asked, and Codex could. Sending it would let anyone else in
+                    // the workspace retry it. The next refresh names the user, and the reset can then be confirmed again.
+                    return .accountUnconfirmed
+                }
                 if creditID == nil, identity?.countOnlyFingerprint(workspace: workspace) != accountFingerprint {
                     return .accountChanged
                 }
-                guard reply.limits != nil else { return .failedBeforeSending }
+                // A refresh wouldn't accept these limits, so they can't support a reset either.
+                guard reply.limits?.hasReading == true else { return .failedBeforeSending }
 
                 let request = ResetClaimRequest(
                     params: .init(
@@ -537,6 +546,11 @@ private struct RPCError: Decodable, Error {
     let code: Int
     let message: String?
 
+    /// Codex refused the quota request because it has no ChatGPT login. Any other failure says nothing about the login.
+    var chatGPTLoginMissing: Bool {
+        code == -32600 && message?.hasSuffix("authentication required to read rate limits") == true
+    }
+
     var resetMethodUnavailable: Bool {
         // Older app servers report an unknown request variant as Invalid Request.
         code == -32601
@@ -609,10 +623,13 @@ private struct AccountIdentityResponse: Decodable {
 }
 
 extension CodexAccount {
-    fileprivate init(workspace: String? = nil, identity: AccountIdentityResponse?, limitsRead: Bool) {
+    fileprivate init(
+        workspace: String? = nil, identity: AccountIdentityResponse?, loginMissing: Bool = false
+    ) {
         self.init(workspace: workspace, user: identity?.userFingerprint, ended: identity?.missingSubscription)
-        // Bedrock and Google Cloud are model providers. Codex can still read limits from a ChatGPT login beside them.
-        if limitsRead, case .subscriptionRequired(let provider)? = ended, provider != .apiKey { ended = nil }
+        // Bedrock and Google Cloud are model providers. Codex reads limits from a ChatGPT login beside them, so
+        // only a request refused for having no login shows that the subscription is gone.
+        if !loginMissing, case .subscriptionRequired(let provider)? = ended, provider != .apiKey { ended = nil }
     }
 }
 
@@ -832,9 +849,12 @@ private struct CodexTransport {
     }
 
     /// Limits can fail while the account is still readable. Say who is signed in, so another person's data can go.
-    mutating func quotaReadFailure(_ error: QuotaError, workspace: String? = nil) -> any Error {
+    mutating func quotaReadFailure(
+        _ error: QuotaError, workspace: String? = nil, loginMissing: Bool = false
+    ) -> any Error {
         // A failed identity check cannot establish that the user signed out or changed.
-        let account = CodexAccount(workspace: workspace, identity: try? readIdentity(), limitsRead: false)
+        let account = CodexAccount(
+            workspace: workspace, identity: try? readIdentity(), loginMissing: loginMissing)
         if let ended = account.ended { return ended }
         guard workspace != nil || account.user != nil else { return error }
         return CodexReadFailure(error: error, workspace: workspace, user: account.user)

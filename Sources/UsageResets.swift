@@ -7,7 +7,7 @@ struct ResetAttempt: Codable, Equatable, Sendable {
     let accountFingerprint: String?
     let startingCount: Int?
     /// Who asked for the reset. Two people can share the workspace that a named credit belongs to.
-    /// Requests saved by QuotaBar 1.9.9 and earlier don't have it.
+    /// Nil when Codex couldn't name the user, and for requests saved by QuotaBar 1.9.9 and earlier.
     var userFingerprint: String?
 
     fileprivate var hasBoundOwner: Bool {
@@ -308,7 +308,7 @@ final class UsageResets {
     private var lockFD: Int32 = -1
     private var pending: ResetAttempt?
     private var selection: ResetAttempt?
-    private var retryingSubmission = false
+    private(set) var retryingSubmission = false
     private var completedFile: URL { file.appendingPathExtension("completed") }
     private var completedBalance: CompletedReset?
     private var hasCountOnlyReceipt: Bool {

@@ -6,7 +6,8 @@ private final class MockRedemption: @unchecked Sendable {
     private let lock = NSLock()
     private var calls = 0
     var count: Int { lock.withLock { calls } }
-    func submit(_ attempt: ResetAttempt) -> QuotaResetClaim {
+    func submit(_ attempt: ResetAttempt, isRetry: Bool) -> QuotaResetClaim {
+        precondition(!isRetry, "A first request must not skip the check for who asked")
         lock.withLock { calls += 1 }
         return QuotaResetClaim(result: .reset)
     }
@@ -153,7 +154,7 @@ enum MenuChecks {
                 reads.record(.claude)
                 return claude.get()
             },
-            redeem: { mock.submit($0) })
+            redeem: { mock.submit($0, isRetry: $1) })
         let initialLayout: MenuBarLayout = UsageProvider.detected().count > 1 ? .both : .percentage
         precondition(controller.menuLayout == initialLayout)
         precondition(controller.percentageMode == .remaining)
@@ -1898,6 +1899,10 @@ enum MenuChecks {
         for keyboard in [true, false] {
             func activate() {
                 if keyboard {
+                    precondition(
+                        dropdown.isKeyWindow,
+                        "Another app took the keyboard, so this press can't reach Details. Rerun without using the Mac."
+                    )
                     sendKey(" ", code: 49, to: dropdown, in: .shared)
                 } else {
                     // VoiceOver invokes this action on the element it already holds.
